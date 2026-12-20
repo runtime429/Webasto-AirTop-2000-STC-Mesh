@@ -1,5 +1,10 @@
 param([Parameter(Mandatory=$true)][string]$Sdk,[Parameter(Mandatory=$true)][string]$Out)
 $ErrorActionPreference='Stop'
+New-Item -ItemType Directory -Force "$PSScriptRoot/assets" | Out-Null
+if(!(Test-Path "$PSScriptRoot/assets/update.der")){
+    $public=[Convert]::FromBase64String((Get-Content "$PSScriptRoot/project-update-key.b64" -Raw).Trim())
+    [IO.File]::WriteAllBytes("$PSScriptRoot/assets/update.der",$public)
+}
 function Invoke-BuildTool([string]$Tool, [string[]]$Arguments){
     & $Tool @Arguments
     if($LASTEXITCODE -ne 0){throw "Build failed $Tool ($LASTEXITCODE)"}
@@ -16,7 +21,7 @@ New-Item "$Tmp/classes","$Tmp/gen" -ItemType Directory -Force | Out-Null
 $env:TMP=$Tmp
 $env:TEMP=$Tmp
 Invoke-BuildTool "$Build/aapt2.exe" @('compile','--dir',"$PSScriptRoot/res",'-o',"$Tmp/res.zip")
-Invoke-BuildTool "$Build/aapt2.exe" @('link','-I',$Jar,'--manifest',"$PSScriptRoot/AndroidManifest.xml",'--java',"$Tmp/gen",'--version-code','14','--version-name','0.14-ota','-A',"$PSScriptRoot/assets",'-o',"$Tmp/base.apk","$Tmp/res.zip")
+Invoke-BuildTool "$Build/aapt2.exe" @('link','-I',$Jar,'--manifest',"$PSScriptRoot/AndroidManifest.xml",'--java',"$Tmp/gen",'--version-code','15','--version-name','0.15-r9','-A',"$PSScriptRoot/assets",'-o',"$Tmp/base.apk","$Tmp/res.zip")
 $files=(Get-ChildItem "$PSScriptRoot/src","$Tmp/gen" -Filter *.java -Recurse).FullName
 Invoke-BuildTool javac (@('-encoding','UTF-8','--release','11','-classpath',"$Jar;$PSScriptRoot/lib/*",'-d',"$Tmp/classes")+$files)
 Invoke-BuildTool jar @('cf',"$Tmp/app.jar",'-C',"$Tmp/classes",'.')

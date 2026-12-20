@@ -61,26 +61,28 @@ final class UpdateFlow {
     }
     private static UpdateBundle decode(byte[] file)throws Exception {
         byte[] key=UpdateBundle.read(app.getAssets().open("update.der"),512);
-        return new UpdateBundle(file,key,Math.max(8,prefs().getInt("revision",8)));
+        return new UpdateBundle(file,key,Math.max(9,prefs().getInt("revision",9)));
     }
-    static synchronized void load(Home h,Uri uri){
+    static void load(Home h,Uri uri){load(h,uri,false);}
+    static synchronized void load(Home h,Uri uri,boolean online){
         if(importing||stage!=0)return;
         app=h.getApplicationContext();importing=true;
         new Thread(()->{
             try{
-                File path=new File(app.getFilesDir(),"w447.ota");
-                byte[] raw=UpdateBundle.read(uri!=null?app.getContentResolver().openInputStream(uri):
+                File path=new File(app.getFilesDir(),"airtop-r9.ota");
+                byte[] raw=online?ReleaseDownload.fetch():UpdateBundle.read(uri!=null?app.getContentResolver().openInputStream(uri):
                         path.exists()?new FileInputStream(path):app.getAssets().open("w447.ota"),UpdateBundle.LIMIT);
                 UpdateBundle checked=decode(raw);
-                if(uri!=null){
-                    File temp=new File(app.getFilesDir(),"w447.tmp");
+                if(uri!=null||online){
+                    File temp=new File(app.getFilesDir(),"airtop-r9.tmp");
                     try(FileOutputStream file=new FileOutputStream(temp)){file.write(raw);file.getFD().sync();}
                     if(!temp.renameTo(path))throw new IOException();
                     prefs().edit().putInt("revision",checked.revision).commit();
                     state("Signatur geprüft · Paket R"+checked.revision+" importiert");
                 }
                 bundle=checked;
-            }catch(Exception e){state("Ungültige Signatur, Datei oder Version · Paket abgelehnt");}
+            }catch(ReleaseDownload.Missing e){state("Noch kein öffentliches Update verfügbar");}
+             catch(Exception e){state(online?"Abruf oder Prüfung fehlgeschlagen · bisheriges Paket bleibt erhalten":"Kein gültiges Updatepaket verfügbar");}
             finally{importing=false;}
         },"W447-package").start();
     }
@@ -95,10 +97,11 @@ final class UpdateFlow {
         message.setTextSize(16);message.setTextColor(0xff9ad4ff);message.setPadding(0,d/2,0,d/2);
         hint.setTextSize(14);hint.setText("Für das Update am Fahrzeug bleiben. Beide Geräte mit Strom versorgen. Nur bei ausgeschalteter Heizung nach dem Nachlauf starten.");
         ProgressBar progress=new ProgressBar(h,null,android.R.attr.progressBarStyleHorizontal);
-        Button t=new Button(h),x=new Button(h),file=new Button(h),retry=new Button(h);
-        for(Button b:new Button[]{t,x,file,retry})b.setAllCaps(false);
+        Button github=new Button(h),t=new Button(h),x=new Button(h),file=new Button(h),retry=new Button(h);
+        for(Button b:new Button[]{t,x,file,retry,github})b.setAllCaps(false);
+        github.setText("Auf GitHub nach Updates suchen");github.setOnClickListener(v->load(h,null,true));
         file.setText("Signierte Datei öffnen");retry.setText("Abgebrochenes Update wiederholen");
-        for(View v:new View[]{versions,message,progress,t,x,file,retry,hint})body.addView(v);
+        for(View v:new View[]{versions,message,progress,t,x,github,file,retry,hint})body.addView(v);
         ScrollView scroll=new ScrollView(h);scroll.addView(body);
         AlertDialog box=new AlertDialog.Builder(h).setTitle("Firmware & Updates").setView(scroll).setNegativeButton("Schließen",null).create();
         t.setOnClickListener(v->ask(h,true,false));x.setOnClickListener(v->ask(h,false,false));
@@ -120,8 +123,8 @@ final class UpdateFlow {
                 int tr=UpdateBundle.revision(tv),xr=UpdateBundle.revision(xv);
                 t.setText(tr==r?"T114 · R"+r+" erneut installieren":"T114 aktualisieren");
                 x.setText(xr==r?"XIAO · R"+r+" erneut installieren":"XIAO aktualisieren");
-                t.setEnabled(ok&&tr>=8&&tr<=r);x.setEnabled(ok&&s.wireless&&xr>=8&&xr<=r);
-                file.setEnabled(stage==0&&!importing);
+                t.setEnabled(ok&&tr>=9&&tr<=r);x.setEnabled(ok&&s.wireless&&xr>=9&&xr<=r);
+                file.setEnabled(stage==0&&!importing);github.setEnabled(stage==0&&!importing);
                 retry.setVisibility(prefs().contains("retry")?View.VISIBLE:View.GONE);
                 retry.setEnabled(idle&&(s==null||!s.active&&!s.busy&&!s.sampling)&&prefs().getInt("release",-1)==r);
                 ui.postDelayed(this,450);
@@ -152,7 +155,7 @@ final class UpdateFlow {
         if((!retry&&s==null)||(s!=null&&(s.active||s.busy||s.sampling)))return;
         if(!retry){
             int r=UpdateBundle.revision(t?s.remote:s.local==null?null:s.local.version);
-            if(r<8||r>chosen.revision)return;
+            if(r<9||r>chosen.revision)return;
         }
         try{
             receiver=t;target=chosen.revision;percent=-1;

@@ -1,7 +1,5 @@
 pair.local.json
 /Firmware/src/modules/WebastoPair.h
-/Firmware/variants/nrf52840/seeed_xiao_nrf52840_kit/platformio.ini
-/Android/src/Wire.java
 /Android/assets/
 /build/
 .pio/

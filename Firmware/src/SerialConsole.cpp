@@ -135,6 +135,14 @@ bool SerialConsole::handleToRadio(const uint8_t *buf, size_t len)
         // Switch to protobufs for log messages
         usingProtobufs = true;
         canWrite = true;
+#if defined(SEEED_XIAO_NRF52840_KIT) || defined(HELTEC_T114)
+        if(len>=4 && !buf[0] && (buf[3]==7 || buf[3]==8)){
+            extern size_t airTopUsb(const uint8_t*,size_t,uint8_t*);
+            size_t n=airTopUsb(buf,len,txBuf+4);
+            if(n)emitTxBuffer(n);
+            return n!=0;
+        }
+#endif
 #ifdef SEEED_XIAO_NRF52840_KIT
         if(len && !buf[0]){
             extern size_t w447Usb(const uint8_t*,size_t,uint8_t*);

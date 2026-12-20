@@ -1,18 +1,20 @@
-param([Parameter(Mandatory=$true)][string]$Build)
+param([Parameter(Mandatory=$true)][string]$Build,[string]$Packages)
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 $android=Join-Path $root 'Android'
 New-Item -ItemType Directory -Force $Build | Out-Null
 $Build=(Resolve-Path $Build).Path
-& javac -encoding UTF-8 --release 11 -d $Build "$android/src/DialScale.java" "$android/src/VitoL1.java" "$android/src/Wire.java" "$android/src/Local.java" "$android/src/Monitoring.java" "$android/src/History.java" "$android/src/Alerts.java" "$android/src/UpdateBundle.java" "$android/test/UpdateTest.java" "$android/test/LinkTest.java"
+& javac -encoding UTF-8 --release 11 -d $Build "$android/src/DialScale.java" "$android/src/VitoL1.java" "$android/src/Wire.java" "$android/src/Local.java" "$android/src/Monitoring.java" "$android/src/History.java" "$android/src/Alerts.java" "$android/src/UpdateBundle.java" "$android/test/UpdateTest.java" "$android/test/LinkTest.java" "$android/src/NodePair.java" "$android/src/ReleaseDownload.java" "$android/test/PairTest.java"
 if ($LASTEXITCODE -ne 0){throw 'Java-Kompilierung fehlgeschlagen'}
 & java -cp $Build de.vito.fernwaerme.LinkTest "$Build/pb.bin"
 if ($LASTEXITCODE -ne 0){throw 'Protokolltest fehlgeschlagen'}
-if (!(Test-Path "$root/w447.ota")) {
+& java -cp $Build de.vito.fernwaerme.PairTest
+if ($LASTEXITCODE -ne 0){throw 'Pair test failed'}
+if (!$Packages) {
     & java -cp $Build de.vito.fernwaerme.UpdateTest
     if($LASTEXITCODE -ne 0){throw 'Update test failed'}
     return
 }
-& java -cp $Build de.vito.fernwaerme.UpdateTest "$root/w447.ota" "$android/assets/update.der" "$root/Firmware/T114-WBus-Fahrzeug-R8-ota.zip" "$root/Firmware/XIAO-Sender-R8-ota.zip"
+& java -cp $Build de.vito.fernwaerme.UpdateTest "$Packages/w447.ota" "$android/assets/update.der" "$Packages/Firmware/T114-WBus-Fahrzeug-R9-ota.zip" "$Packages/Firmware/XIAO-Sender-R9-ota.zip"
 if($LASTEXITCODE -ne 0){throw 'Pakettest fehlgeschlagen'}
-if ((Get-FileHash "$root/w447.ota").Hash -ne (Get-FileHash "$android/assets/w447.ota").Hash){throw 'Dateien weichen ab'}
+if ((Get-FileHash "$Packages/w447.ota").Hash -ne (Get-FileHash "$android/assets/w447.ota").Hash){throw 'Dateien weichen ab'}

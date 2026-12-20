@@ -4,6 +4,7 @@
 #include "PowerStatus.h"
 #include <InternalFileSystem.h>
 
+extern void airTopRoute(uint8_t *);
 namespace w447 {
 static Enrollment gate;
 static volatile uint16_t trusted=BLE_CONN_HANDLE_INVALID;
@@ -83,8 +84,9 @@ static size_t info(uint8_t *out,bool full,uint8_t op) {
         Bluefruit.getAddr(out+9);
         for(unsigned i=0;i<4;i++)if(readSlot(i,out+16+6*i))out[15]|=1u<<i;
     }
-    snprintf((char*)out+40,24,"R8-%s",optstr(APP_VERSION));
-    return 64;
+    snprintf((char*)out+40,24,"R9-%s",optstr(APP_VERSION));
+    airTopRoute(out+64);
+    return 104;
 }
 }
 size_t w447Usb(const uint8_t *b,size_t n,uint8_t *out) {

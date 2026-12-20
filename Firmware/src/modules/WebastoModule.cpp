@@ -6,7 +6,7 @@
 #include "HardwareRNG.h"
 #include "main.h"
 #include "WebastoLink.h"
-#include "WebastoPair.h"
+#include "AirTopPair.h"
 #include "../platform/nrf52/W447Ota.h"
 #ifdef HELTEC_T114
 #include "WBusController.h"
@@ -19,7 +19,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
   public:
     WebastoModule():SinglePortModule("webasto",meshtastic_PortNum_PRIVATE_APP),OSThread("Webasto") {}
   private:
-    bool initialized = false;
+    bool initialized = false, idleConfigured=false;
     Frame inbox{};
     bool queued = false;
     void transmit(const Frame &f,const Reading *reading=nullptr) {
@@ -39,7 +39,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(f.command==Info || (readTag(f) && f.token[2]==1)){
                 auto tail=p->decoded.payload.bytes+sizeof(Report);
                 memset(tail,0,24);
-                snprintf((char*)tail,24,"R8-%s",optstr(APP_VERSION));
+                snprintf((char*)tail,24,"R9-%s",optstr(APP_VERSION));
                 p->decoded.payload.size+=24;
             }
         }
@@ -51,7 +51,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         service->sendToMesh(p);
     }
     ProcessMessage handleReceived(const meshtastic_MeshPacket &p) override {
-        if (p.to!=selfId || p.from!=peer || p.via_mqtt || !p.pki_encrypted || p.public_key.size!=32 ||
+        if (!initialized || !paired || p.to!=selfId || p.from!=peer || p.via_mqtt || !p.pki_encrypted || p.public_key.size!=32 ||
             memcmp(p.public_key.bytes,peerKey,32) || p.decoded.payload.size!=sizeof(Frame)) return ProcessMessage::CONTINUE;
         Frame f;
         memcpy(&f,p.decoded.payload.bytes,sizeof(f));
@@ -63,12 +63,23 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
     }
     int32_t runOnce() override {
         if (!initialized) {
+            loadPair();
+            if(!paired || !profileOK()){
+#ifdef HELTEC_T114
+                if(!moduleConfig.serial.enabled && config.position.gps_mode==meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT){
+                    if(!idleConfigured){init();idleConfigured=true;}
+                }
+#else
+                w447Tick();
+#endif
+                return 500;
+            }
             if (nodeDB->getNodeNum()!=selfId || moduleConfig.serial.enabled ||
                 config.position.gps_mode!=meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
                 LOG_ERROR("WB disabled: check identity, GPS and serial config");
                 return disable();
             }
-            init();
+            if(!idleConfigured)init();
             initialized=true;
             LOG_INFO("WB v1+v2 ready peer=%x profile=24C/40min",(unsigned)peer);
         }

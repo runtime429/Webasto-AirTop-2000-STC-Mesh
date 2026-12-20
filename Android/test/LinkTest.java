@@ -24,7 +24,11 @@ final class LinkTest {
         test(Monitoring.elapsedLabel(3120).endsWith("3,1 s"));
         test(Monitoring.elapsedLabel(22500).endsWith("22,5 s"));
         Job j=new Job(START,35,120,0);
-        Files.write(Paths.get(args[0]),toRadio(j.frame()));
+        byte[] routed=new byte[104];routed[1]=87;routed[2]=52;routed[3]=1;
+        routed[64]=1;routed[68]=2;routed[72]=7;
+        Route route=new Route(routed,1);
+        byte[] KEY=Arrays.copyOfRange(routed,72,104);int T114=2,XIAO=1;
+        Files.write(Paths.get(args[0]),route.toRadio(j.frame()));
         byte[] p=j.frame();p[2]=2;p[8]=42;p[21]=24;
         j.receive(p,500);test(j.phase==1);p[21]=35;j.receive(p,600);test(j.phase==2);
         test(!j.confirm(2599));test(j.confirm(2600));test(!j.confirm(3000));
@@ -100,9 +104,9 @@ final class LinkTest {
         test(a.update(new Result(8,24,40,3,0)).contains("abgelaufen"));
         byte[] data=new PB().u(1,256).b(2,m).toByteArray();
         PB pkt=new PB().fix(1,T114).fix(2,XIAO).b(4,data).u(17,1).b(16,KEY);
-        test(Arrays.equals(fromRadio(new Fields(new PB().b(2,pkt.toByteArray()).toByteArray())),m));
-        pkt.u(14,1);test(fromRadio(new Fields(new PB().b(2,pkt.toByteArray()).toByteArray()))==null);
-        pkt.u(14,0).b(16,new byte[32]);test(fromRadio(new Fields(new PB().b(2,pkt.toByteArray()).toByteArray()))==null);
+        test(Arrays.equals(route.fromRadio(new Fields(new PB().b(2,pkt.toByteArray()).toByteArray())),m));
+        pkt.u(14,1);test(route.fromRadio(new Fields(new PB().b(2,pkt.toByteArray()).toByteArray()))==null);
+        pkt.u(14,0).b(16,new byte[32]);test(route.fromRadio(new Fields(new PB().b(2,pkt.toByteArray()).toByteArray()))==null);
         Decoder d=new Decoder();byte[] frame=null;
         for(int x:new int[]{0,148,195,255,255,148,195,0,2,12,34})frame=d.push(x);
         test(Arrays.equals(frame,new byte[]{12,34}));

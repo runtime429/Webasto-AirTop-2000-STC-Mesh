@@ -19,6 +19,7 @@ public final class Home extends Activity {
     private Button connection,start,stop,pair,list,disconnect;
     private ImageView refresh;
     private Pairing bluetooth;
+    UsbSetup setup;
     private Local.State displayed;
     private Cockpit.Line countdown;
     private Cockpit.Stage vehicle;
@@ -222,6 +223,7 @@ public final class Home extends Activity {
         header(menu,"Mein Vito");inset();
         TextView title=serif("Verbindung",26);add(title,20);
         details=title("",15,MUTED,15);details.setLineSpacing(dp(6),1);
+        action("Gerätepaar über USB einrichten",0,true,17,v->UsbSetup.show(this));
         action("Firmware & Updates",0,true,17,v->UpdateFlow.show(this));
         pair=action("Bluetooth über USB einrichten",0,true,20,v->bluetooth.start());
         list=action("Kopplungen verwalten",0,false,12,v->bluetooth.manage());
@@ -349,6 +351,7 @@ public final class Home extends Activity {
         useUsb(true);
     }
     void useUsb(boolean fallback){
+        if(UsbSetup.open)return;
         if(pending!=null)return;
         if(fallback)usbDeclined=false;
         pending=null;
@@ -364,6 +367,7 @@ public final class Home extends Activity {
         usb.requestPermission(d,PendingIntent.getBroadcast(this,1,new Intent(PERMIT).setPackage(getPackageName()),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
     }
     void open(){
+        if(UsbSetup.open){pending=null;return;}
         if(pending==null)return;
         if(Session.current!=null&&!Session.current.wireless){
             UsbDevice again=usb.getDeviceList().get(pending);
@@ -488,7 +492,7 @@ public final class Home extends Activity {
     protected void onResume(){super.onResume();isResumedHere=true;tryOpening();if(pending!=null){UsbDevice d=usb.getDeviceList().get(pending);if(d==null)pending=null;else if(usb.hasPermission(d))open();}
         else if(Session.current!=null&&Session.current.wireless)useUsb(false);}
     protected void onStop(){if(Session.screen==this)Session.screen=null;super.onStop();}
-    protected void onDestroy(){bluetooth.cancel("");unregisterReceiver(receiver);super.onDestroy();}
+    protected void onDestroy(){UsbSetup.close(this);bluetooth.cancel("");unregisterReceiver(receiver);super.onDestroy();}
     final class Bars extends View {
         private int percent=-1;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);

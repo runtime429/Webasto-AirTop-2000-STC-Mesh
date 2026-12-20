@@ -6,14 +6,8 @@ import java.security.SecureRandom;
 
 // Subset of Meshtastic 2.7.26 mesh.proto used by the paired USB client.
 final class Wire {
-    static final int XIAO=0x@SENDER@, T114=0x@RECEIVER@;
     static final int START=1, STOP=2, STATUS=3, SAMPLE=4, ADJUST=5, INFO=6, UPDATE=8;
-    static final byte[] KEY=new byte[32];
     static final SecureRandom rng=new SecureRandom();
-    static {
-        String k="@RECEIVER_KEY@";
-        for(int i=0;i<32;i++) KEY[i]=(byte)Integer.parseInt(k.substring(2*i,2*i+2),16);
-    }
     static int id(){int n;do{n=rng.nextInt();}while(n==0);return n;}
     static class PB extends ByteArrayOutputStream {
         PB var(int v){while((v&~127)!=0){write(v|128);v>>>=7;}write(v);return this;}
@@ -46,17 +40,28 @@ final class Wire {
             }
         }
     }
-    static byte[] toRadio(byte[] payload){
+    static final class Route {
+    final int XIAO,T114;
+    private final byte[] KEY;
+    Route(byte[] local,int sender){
+        if(!Local.response(local)||local.length!=104||sender==0||sender==-1)throw new IllegalArgumentException();
+        ByteBuffer b=ByteBuffer.wrap(local).order(ByteOrder.LITTLE_ENDIAN);
+        XIAO=b.getInt(64);T114=b.getInt(68);
+        KEY=Arrays.copyOfRange(local,72,104);
+        if(sender!=XIAO||XIAO==T114||T114==-1||T114==0||Arrays.equals(KEY,new byte[32]))throw new IllegalArgumentException();
+    }
+    byte[] toRadio(byte[] payload){
         byte[] d=new PB().u(1,256).b(2,payload).toByteArray();
         byte[] packet=new PB().fix(2,T114).b(4,d).fix(6,id()).u(9,3).u(10,1).u(11,70)
             .b(16,KEY).u(17,1).toByteArray();
         return new PB().b(1,packet).toByteArray();
     }
-    static byte[] fromRadio(Fields f){
+    byte[] fromRadio(Fields f){
         Fields p=new Fields(f.bytes[2]);
         if(p.n[1]!=T114||p.n[2]!=XIAO||p.n[14]!=0||p.n[17]!=1||!Arrays.equals(KEY,p.bytes[16]))return null;
         Fields d=new Fields(p.bytes[4]);
         return d.n[1]==256?d.bytes[2]:null;
+    }
     }
     static class Decoder {
         int pos,size; final byte[] buf=new byte[512];

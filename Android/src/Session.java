@@ -135,6 +135,7 @@ public final class Session extends Service {
         });
     }
     public int onStartCommand(Intent i,int flags,int id){
+        if(UsbSetup.open){stopSelf();return START_NOT_STICKY;}
         if(live){
             if(wireless&&i!=null&&i.hasExtra("port")){
                 UsbDevice cable=usb.getDeviceList().get(i.getStringExtra("port"));
@@ -268,7 +269,7 @@ public final class Session extends Service {
         }
     }
     private void communicate(Link cable,UsbDevice d)throws IOException{
-            int nonce=id();boolean matched=false;
+            int nonce=id(),sender=0;boolean configDone=false;Route route=null;
             Monitoring monitor=new Monitoring();
             long started=now(),heartbeat=started,checked=started;
             if(!wireless)cable.send(Local.message(Local.GET));
@@ -308,7 +309,7 @@ public final class Session extends Service {
                         job=task;sampling=task.command==SAMPLE;openingSample=false;
                         sentAt=now();
                         update(task==updateRequest?"Freigabe für Firmwareupdate …":task.read()?"Aktualisiere …":task.command==STOP?"Stopp angefordert …":"Warte auf Heizbestätigung …","",null);
-                        cable.send(toRadio(job.frame()));
+                        cable.send(route.toRadio(job.frame()));
                     }else if(job==null && n>=next && !UpdateFlow.running()){
                         repeated=retryQueued;retryQueued=false;
                         int op=UpdateFlow.verifying()?INFO:repeated?SAMPLE:Monitoring.poll(legacyInfo,active,openingSample);
@@ -320,7 +321,7 @@ public final class Session extends Service {
                             if(!active)update("Fühlertemperatur wird abgefragt …","",null);
                         }
                         sentAt=now();
-                        cable.send(toRadio(job.frame()));
+                        cable.send(route.toRadio(job.frame()));
                     }
                     if(job!=null&&n>=job.deadline){
                         if(job==updateRequest){updateLost();job=null;next=0;continue;}
@@ -333,7 +334,7 @@ public final class Session extends Service {
                     }
                     if(job!=null&&job.confirm(n)){
                         if(!live||!ready||usbSwitch||usbDrop||now()>=job.deadline||(!wireless&&(!usb.getDeviceList().containsKey(device)||!usb.hasPermission(d))))break;
-                        cable.send(toRadio(job.frame()));
+                        cable.send(route.toRadio(job.frame()));
                     }
                 }
                 int len=cable.read(buffer);
@@ -342,19 +343,30 @@ public final class Session extends Service {
                     if(message==null)continue;
                     if(Local.response(message)){
                         lastLocal=now();local=new Local.State(message);rssi=cable.signal();
+                        if(configDone&&!ready&&local.op==Local.GET){
+                            if(recovery.expired(now())||!live||usbDrop||usbSwitch)return;
+                            try{route=new Route(message,sender);}
+                            catch(IllegalArgumentException ex){
+                                live=false;
+                                ui.post(()->{if(current==this)end(message.length==64?"R9 zuerst per USB installieren":"Gerätepaar per USB einrichten · Profil prüfen");});
+                                return;
+                            }
+                            recovery.good();ui.removeCallbacks(deadline);
+                            ready=true;update(transport()+" verbunden · prüfe T114 …","",null);
+                        }
                         refreshView();continue;
                     }
                     Fields f; byte[] payload=null;
                     try{
                         f=new Fields(message);
-                        if(f.bytes[3]!=null)matched=new Fields(f.bytes[3]).n[1]==XIAO;
-                        if(f.bytes[2]!=null&&ready&&job!=null)payload=fromRadio(f);
+                        if(!configDone&&f.bytes[3]!=null)sender=new Fields(f.bytes[3]).n[1];
+                        if(f.bytes[2]!=null&&ready&&job!=null)payload=route.fromRadio(f);
                     }catch(RuntimeException malformed){continue;}
                     if(!ready&&f.n[7]==nonce){
-                        if(!matched){ui.post(()->end("Falscher XIAO · abgebrochen"));return;}
-                        if(recovery.expired(now())||!live||usbDrop||usbSwitch)return;
-                        recovery.good();ui.removeCallbacks(deadline);lastLocal=now();
-                        ready=true;update(transport()+" verbunden · prüfe T114 …","",null);
+                        if(configDone)continue;
+                        configDone=true;
+                        cable.send(Local.message(Local.GET));
+                        continue;
                     }
                     if(job==null||payload==null)continue;
                     long arrived=now();

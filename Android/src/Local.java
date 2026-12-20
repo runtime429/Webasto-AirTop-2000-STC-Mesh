@@ -48,7 +48,7 @@ final class Local {
         String v=new String(d,offset,n-offset,StandardCharsets.US_ASCII);
         return v.matches("[a-zA-Z0-9.\\-+_]{1,23}")?v:"–";
     }
-    static boolean response(byte[] b){return b!=null&&b.length==64&&b[0]==0&&b[1]==87&&b[2]==52;}
+    static boolean response(byte[] b){return b!=null&&(b.length==64||b.length==104)&&b[0]==0&&b[1]==87&&b[2]==52;}
     static final class State {
         final String mac,version,battery;
         final int paired,outcome,op;
