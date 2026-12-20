@@ -43,7 +43,7 @@ public final class Session extends Service {
     private volatile boolean openingSample=true,retryQueued;
     volatile boolean sampling;
     synchronized boolean maintenance(boolean receiver){
-        if(!live||!ready||busy||sampling||active||screen==null||(!receiver&&!wireless))return false;
+        if(direct()||!live||!ready||busy||sampling||active||screen==null||(!receiver&&!wireless))return false;
         Job task=new Job(receiver?UPDATE:INFO,24,40,now());
         busy=true;updateRequest=task;
         if(!manual.offer(task)){busy=false;updateRequest=null;return false;}
@@ -67,7 +67,7 @@ public final class Session extends Service {
     private final BroadcastReceiver unplug=new BroadcastReceiver(){
         public void onReceive(Context c,Intent i){
             UsbDevice d=i.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-            if(live&&!wireless&&d!=null&&d.getDeviceName().equals(device)){
+            if(live&&!direct()&&!wireless&&d!=null&&d.getDeviceName().equals(device)){
                 usbDrop=true;ready=false;
             }
         }
@@ -137,7 +137,7 @@ public final class Session extends Service {
     public int onStartCommand(Intent i,int flags,int id){
         if(UsbSetup.open){stopSelf();return START_NOT_STICKY;}
         if(live){
-            if(wireless&&i!=null&&i.hasExtra("port")){
+            if(!direct()&&wireless&&i!=null&&i.hasExtra("port")){
                 UsbDevice cable=usb.getDeviceList().get(i.getStringExtra("port"));
                 if(cable!=null&&Cdc.candidate(cable)&&usb.hasPermission(cable)){
                     device=cable.getDeviceName();usbSwitch=true;ready=false;
@@ -153,9 +153,12 @@ public final class Session extends Service {
         try{startForeground(1,notification(notice,false,null));}
         catch(SecurityException denied){end("Verbindungsberechtigung fehlt");return START_NOT_STICKY;}
         taskId=i==null?-1:i.getIntExtra("task",-1);
-        device=i==null?"":i.getStringExtra("port");
+        device=i==null||!i.hasExtra("port")?"":i.getStringExtra("port");
         wireless=i!=null&&i.hasExtra("ble");
-        if(wireless){
+        DirectLease lease=i!=null&&i.getBooleanExtra("resumeDirect",false)?DirectLease.restore(this):null;
+        if(lease!=null){
+            directTicket=lease.ticket;directUntil=lease.end;
+        }else if(wireless){
             try{
                 BluetoothAdapter a=getSystemService(BluetoothManager.class).getAdapter();
                 for(BluetoothDevice pair:a.getBondedDevices())
@@ -209,13 +212,23 @@ public final class Session extends Service {
         super.onDestroy();
     }
     synchronized void request(int cmd,int temp,int duration){
+        if((cmd==HOURS||cmd==ERRORS)&&!direct())return;
+        if(cmd==BT_ON&&direct())return;
+        if((cmd>=BT_ON)&&(busy||sampling||screen==null||UpdateFlow.verifying()))return;
         if(UpdateFlow.running()||!live||!ready||((cmd==START||cmd==ADJUST)&&(busy||screen==null)))return;
+        if(cmd==BT_ON){
+            DirectLease lease=DirectLease.restore(this);
+            if(lease!=null){
+                ready=false;directUntil=lease.end;directTicket=lease.ticket;
+                return;
+            }
+        }
         if(!manual.offer(new Job(cmd,temp,duration,now())))return;
-        if(cmd==START||cmd==ADJUST||cmd==STOP)busy=true;
+        if(cmd==START||cmd==ADJUST||cmd==STOP||cmd>=BT_ON)busy=true;
         if(screen!=null)screen.render(null);
     }
-    boolean recoveringUsb(){return live&&!wireless&&!ready&&recovery.until!=0;}
-    private String transport(){return wireless?"Bluetooth":"USB";}
+    boolean recoveringUsb(){return live&&!direct()&&!wireless&&!ready&&recovery.until!=0;}
+    private String transport(){return direct()?"T114 direkt":wireless?"Bluetooth":"USB";}
     private UsbDevice findUsb(){
         java.util.Map<String,UsbDevice> devices=usb.getDeviceList();
         UsbDevice same=devices.get(device);
@@ -229,8 +242,144 @@ public final class Session extends Service {
         if(found==null||!usb.hasPermission(found))return null;
         return found;
     }
+    private volatile Result directTicket;
+    private volatile long directUntil;
+    volatile String pinHint="";
+    boolean direct(){return directTicket!=null;}
+    long minutesLeft(){return Math.max(0,(directUntil-now()+59999)/60000);}
+    private void operateDirect(){
+        Result token=directTicket;
+        if(token==null)return;
+        ready=false;resetJobs();history.gap();
+        usbDrop=usbSwitch=false;recovery.good();ui.removeCallbacks(deadline);
+        String endMessage="Bluetooth-Fenster beendet";
+        long lostAt=now();
+        boolean first=true;
+        while(live&&direct()&&now()<directUntil){
+            try{
+                update("Verbinde direkt mit T114 …","",null);
+                BluetoothDevice t=UpdateFlow.findReceiver(token.address);
+                if(!live)break;
+                if(t.getBondState()!=BluetoothDevice.BOND_BONDED){
+                    if(!first||screen==null||token.pin==null)throw new IOException();
+                    pinHint=token.pin;
+                    update("T114 koppeln · PIN im Verbindungsmenü","",null);
+                    SystemClock.sleep(5500);
+                    if(!live||screen==null)break;
+                    if(t.getBondState()==BluetoothDevice.BOND_NONE&&!t.createBond())throw new IOException();
+                    long until=now()+85000;
+                    while(live&&t.getBondState()!=BluetoothDevice.BOND_BONDED&&now()<until)SystemClock.sleep(250);
+                    pinHint="";
+                }
+                first=false;
+                if(!live)break;
+                try(BleLink link=new BleLink(this,t,now()+25000,token.proof)){
+                    if(directCommands(link)){
+                        DirectLease.remove(this);endMessage="T114 Bluetooth ausgeschaltet";break;
+                    }
+                }
+            }catch(Exception e){
+                pinHint="";first=false;
+                if(ready)lostAt=now();
+                boolean uncertain=busy;
+                ready=false;resetJobs();
+                if(uncertain)update("Auftrag unbestätigt · Heizstatus prüfen","Auftrag unbestätigt",null,true);
+                if(now()>=directUntil)break;
+                if(now()-lostAt>=35000L){endMessage="Direktverbindung verloren · Funkstatus prüfen";break;}
+                SystemClock.sleep(1500);
+            }
+        }
+        if(now()>=directUntil)DirectLease.remove(this);
+        pinHint="";ready=false;resetJobs();directTicket=null;
+        java.util.Arrays.fill(token.proof,(byte)0);token.pin=null;
+        if(!live)return;
+        recovery.good();openingSample=false;
+        try{
+            UsbDevice x=findUsb();
+            if(x!=null){wireless=false;device=x.getDeviceName();}
+            else{
+                String saved=getSharedPreferences("peer",0).getString("address","");
+                if(phonePeer==null&&!saved.isEmpty())
+                    for(BluetoothDevice d:getSystemService(BluetoothManager.class).getAdapter().getBondedDevices())
+                        if(saved.equals(d.getAddress()))phonePeer=d;
+                if(phonePeer==null)throw new IOException();
+                wireless=true;
+            }
+        }catch(Exception ex){
+            final String text=endMessage+" · XIAO nicht verfügbar";
+            live=false;ui.post(()->{if(current==this)end(text);});return;
+        }
+        update(endMessage+" · wechsle zum XIAO","",null);
+    }
+
+    private boolean directCommands(BleLink link)throws IOException{
+        Monitoring monitor=new Monitoring();
+        Job job=new Job(INFO,24,40,now());link.send(job.frame());
+        long sent=now(),pulse=sent;
+        boolean repeated=false;
+        while(live&&now()<directUntil){
+            long n=now();
+            if(!lock.isHeld())lock.acquire(10800000L);
+            if(n-pulse>=30000){pulse=n;refreshView();}
+            Job task=ready?manual.take():null;
+            if(task!=null){
+                if(n>=task.deadline){busy=false;update("Auftrag abgelaufen","",null);continue;}
+                if(job!=null&&!job.read()&&task.command!=STOP){busy=false;continue;}
+                if(task.command==BT_ON||task.command==UPDATE)throw new IOException();
+                job=task;repeated=retryQueued=false;
+                sampling=job.command==SAMPLE;
+                sent=n;link.send(job.frame());
+                update(job.diagnostic()?"Diagnose wird gelesen …":"T114 · Auftrag gesendet","",null);
+            }else if(job==null&&n>=next){
+                repeated=retryQueued;retryQueued=false;
+                int op=repeated?SAMPLE:Monitoring.poll(false,active,openingSample);
+                openingSample=false;
+                job=new Job(op,24,40,n);sampling=op==SAMPLE;sent=n;link.send(job.frame());
+            }
+            if(job!=null&&n>=job.deadline)throw new IOException();
+            if(job!=null&&job.confirm(n)){
+                if(!live||now()>=directUntil)return false;
+                link.send(job.frame());
+            }
+            byte[] data=link.directRead();
+            if(data==null||job==null||!live)continue;
+            long time=now();Result r=job.receive(data,time);
+            if(r==null)continue;
+            int cmd=job.command;
+            if(cmd==BT_OFF){if(r.code==1)return true;throw new IOException();}
+            if(job.diagnostic()){
+                String text=Diagnostics.describe(cmd,r);
+                job=null;busy=sampling=false;next=time+22000;
+                ui.post(()->{if(screen!=null&&live&&direct())screen.showDiagnostic(cmd,text);});
+                update("T114 direkt · Diagnose abgeschlossen","",null);continue;
+            }
+            if(cmd==INFO){
+                if(UpdateBundle.revision(r.firmware)<10)throw new IOException();
+                remote=r.firmware;
+                Result ticket=directTicket;
+                if(ticket==null||!live)return false;
+                ticket.pin=null;
+                if(!DirectLease.store(this,ticket,directUntil)){
+                    ui.post(()->{if(screen!=null)android.widget.Toast.makeText(screen,"T114-Zugang nur für diese Sitzung verfügbar",android.widget.Toast.LENGTH_LONG).show();});
+                }
+                ready=true;openingSample=true;
+            }
+            if(cmd==SAMPLE&&Monitoring.measured(r))sampleMillis=time-sent;
+            boolean was=active;active=r.active()||(r.code==3&&was);
+            job=null;busy=sampling=false;
+            retryQueued=Monitoring.retry(cmd,r,was,repeated);
+            next=retryQueued?time+Monitoring.RETRY_MS:openingSample?0:time+Monitoring.delay(cmd,r,was);
+            String alarm=alerts.update(r);
+            if(monitor.warn(cmd,r))alarm="Keine gültigen Sensordaten · Abfrage läuft weiter";
+            String text=cmd==SAMPLE&&r.mv==0?Monitoring.readNotice(r,retryQueued):Monitoring.label(r);
+            update("T114 direkt · "+text,alarm,r,cmd==SAMPLE&&r.mv==0);
+        }
+        return false;
+    }
+
     private void loop(){
         while(live){
+            if(direct()){operateDirect();continue;}
             if(UpdateFlow.senderTransfer()){SystemClock.sleep(350);continue;}
             if(usbSwitch){wireless=false;usbSwitch=false;resetJobs();openingSample=true;}
             if(recovery.expired(now())){ui.post(this::expired);return;}
@@ -248,6 +397,7 @@ public final class Session extends Service {
             }catch(IOException|RuntimeException e){ /* No command or packet log. */ }
             updateLost();
             if(!live)return;
+            if(direct())continue;
             if(UpdateFlow.senderTransfer()){ready=false;resetJobs();continue;}
             if(usbSwitch)continue;
             boolean uncertain=busy;
@@ -276,7 +426,7 @@ public final class Session extends Service {
             cable.send(new PB().u(3,nonce).toByteArray());
             Job job=null;Decoder decoder=new Decoder();byte[] buffer=new byte[516];
             long inspect=0,lastLocal=started,sentAt=0;boolean legacyInfo=false,repeated=false;
-            while(live&&!usbSwitch&&!usbDrop){
+            while(live&&!usbSwitch&&!usbDrop&&!direct()){
                 long n=now();
                 if(recovery.expired(n))break;
                 if(ready&&n-lastLocal>(wireless?36000L:10000L))break;
@@ -308,7 +458,7 @@ public final class Session extends Service {
                         repeated=retryQueued=false;
                         job=task;sampling=task.command==SAMPLE;openingSample=false;
                         sentAt=now();
-                        update(task==updateRequest?"Freigabe für Firmwareupdate …":task.read()?"Aktualisiere …":task.command==STOP?"Stopp angefordert …":"Warte auf Heizbestätigung …","",null);
+                        update(task.command==BT_ON?"T114 Bluetooth wird freigegeben …":task.command==BT_OFF?"T114 Bluetooth wird beendet …":task==updateRequest?"Freigabe für Firmwareupdate …":task.read()?"Aktualisiere …":task.command==STOP?"Stopp angefordert …":"Warte auf Heizbestätigung …","",null);
                         cable.send(route.toRadio(job.frame()));
                     }else if(job==null && n>=next && !UpdateFlow.running()){
                         repeated=retryQueued;retryQueued=false;
@@ -325,6 +475,9 @@ public final class Session extends Service {
                     }
                     if(job!=null&&n>=job.deadline){
                         if(job==updateRequest){updateLost();job=null;next=0;continue;}
+                        if(job.command==BT_ON||job.command==BT_OFF){
+                            job=null;busy=false;next=0;update("T114-Bluetooth unbestätigt · Verbindung prüfen","",null);continue;
+                        }
                         if(job.command==INFO){job=null;next=0;update("LoRa · T114 antwortet noch nicht","",null,true);continue;}
                         retryQueued=Monitoring.retry(job.command,null,active,repeated);
                         boolean read=job.read();job=null;busy=sampling=false;
@@ -338,7 +491,7 @@ public final class Session extends Service {
                     }
                 }
                 int len=cable.read(buffer);
-                for(int pos=0;pos<len&&live&&!usbSwitch&&!usbDrop;pos++){
+                for(int pos=0;pos<len&&live&&!usbSwitch&&!usbDrop&&!direct();pos++){
                     byte[] message=decoder.push(buffer[pos]);
                     if(message==null)continue;
                     if(Local.response(message)){
@@ -381,6 +534,15 @@ public final class Session extends Service {
                             catch(Exception error){UpdateFlow.fail("XIAO-Freigabe fehlgeschlagen");}
                         }else UpdateFlow.fail("Keine Freigabe · Heizung oder Bus belegt");
                         continue;
+                    }
+                    if(job.command==BT_ON||job.command==BT_OFF){
+                        busy=false;
+                        if(job.command==BT_ON&&r.code==1&&r.proof!=null){
+                            ready=false;directUntil=now()+DirectLease.WINDOW;directTicket=r;return;
+                        }
+                        boolean off=job.command==BT_OFF&&r.code==1;
+                        if(off)DirectLease.remove(this);
+                        job=null;next=0;update(off?"T114 Bluetooth aus":"Bluetooth-Freigabe abgelehnt","",null);continue;
                     }
                     if(job.command==INFO && UpdateFlow.verifying())UpdateFlow.confirm(r.firmware);
                     if(job.command==SAMPLE&&Monitoring.measured(r))sampleMillis=arrived-sentAt;

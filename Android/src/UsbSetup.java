@@ -38,7 +38,7 @@ final class UsbSetup {
     static void show(Home h){
         Session s=Session.current;
         if(open)return;
-        if(UpdateFlow.running()||UpdateFlow.verifying()||(s!=null&&(s.active||s.busy||s.sampling))){
+        if(UpdateFlow.running()||UpdateFlow.verifying()||(s!=null&&(s.direct()||s.active||s.busy||s.sampling))){
             h.showNotice("Bitte erst Heizung und laufende Vorgänge beenden.");return;
         }
         new AlertDialog.Builder(h).setTitle("Gerätepaar einrichten")
@@ -46,7 +46,7 @@ final class UsbSetup {
             .setNegativeButton("Abbrechen",null).setPositiveButton("Einrichten",(d,w)->{
                 Session now=Session.current;
                 if(open||now!=s||UpdateFlow.running()||UpdateFlow.verifying()||
-                    (now!=null&&(now.active||now.busy||now.sampling)))return;
+                    (now!=null&&(now.direct()||now.active||now.busy||now.sampling)))return;
                 open=true;
                 if(now!=null)now.end("USB-Einrichtung");
                 h.setup=new UsbSetup(h);
@@ -68,6 +68,7 @@ final class UsbSetup {
             boolean resume=!closed&&step==4;
             closed=true;h.unregisterReceiver(receiver);
             if(h.setup==this){open=false;h.setup=null;}
+            if(resume)DirectLease.remove(h);
             if(resume&&!h.isFinishing()&&!h.isDestroyed())h.useUsb(false);
         });
         next.setOnClickListener(v->choose());

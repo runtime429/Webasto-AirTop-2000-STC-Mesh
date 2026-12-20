@@ -15,7 +15,10 @@ final class ReleaseDownload {
              "objects.githubusercontent.com".equals(host));
     }
     static byte[] fetch() throws IOException {
-        URL url=new URL(SOURCE);
+        return fetch(SOURCE,UpdateBundle.LIMIT);
+    }
+    static byte[] fetch(String source,int limit) throws IOException {
+        URL url=new URL(source);
         for(int i=0;i<5 && allowed(url);i++){
             HttpsURLConnection c=(HttpsURLConnection)url.openConnection();
             try{
@@ -32,8 +35,8 @@ final class ReleaseDownload {
                     url=new URL(url,next);
                     continue;
                 }
-                if(code!=200||c.getContentLengthLong()>UpdateBundle.LIMIT)throw new IOException();
-                return UpdateBundle.read(c.getInputStream(),UpdateBundle.LIMIT);
+                if(code!=200||c.getContentLengthLong()>limit)throw new IOException();
+                return UpdateBundle.read(c.getInputStream(),limit);
             }finally{c.disconnect();}
         }
         throw new IOException("Unzulässige Weiterleitung");

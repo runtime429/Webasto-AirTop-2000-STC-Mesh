@@ -1,5 +1,9 @@
 # Webasto-AirTop-2000-STC-Mesh
 
+**[Android-App 0.17 herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/android-v0.17/AirTop-Mesh-0.17.apk)** · [Updateablauf und Kompatibilität](Android/RELEASE.md)
+
+Ab Version 0.17 prüft die App beim Start auf neuere stabile Releases und öffnet nach dem Download die Android-Installation. Die APK enthält keine Board-Firmware. Für die direkte T114-Verbindung und Diagnose ist die separate R10-Firmware erforderlich.
+
 Fernbedienung und Telemetrie für die **Webasto Air Top 2000 STC** über Meshtastic und W-Bus. Dieses unabhängige Projekt entstand an einem Mercedes Vito W447. Die Fahrzeugbezeichnung findet sich noch im Android-Design und im internen Protokoll.
 
 ```text
@@ -23,12 +27,12 @@ Fernbedienung und Telemetrie für die **Webasto Air Top 2000 STC** über Meshtas
 - Der T114 überwacht vor dem Fernstart den W-Bus. 17 Sekunden Ruhe sind die gewählte Reserve im Projekt. Sie schließen einen extern gestarteten Heizzyklus oder Nachlauf nicht sicher aus.
 - Die Updatefreigabe läuft über LoRa. Das Telefon überträgt die Firmware in Bluetooth-Reichweite direkt an das Zielgerät.
 
-**R9 · Android 0.15 · experimenteller Quellstand**
+**Firmware R9 · experimenteller Quellstand**
 Die Zuordnung der Geräte erfolgt jetzt über USB. Für alle Geräte desselben Boardtyps wird dieselbe Firmware gebaut. Die Tests im Emulator und der lokale Android-Build sind bestanden. Die neue USB-Einrichtung, die Speicherung auf den echten Boards und ein vollständiger Bluetooth-Updatevorgang mit Android stehen am Prüfstand noch aus. Es gibt noch keine freigegebenen R9-Binärdateien.
 
 ## Von R8 auf R9
 
-R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R9 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Die App 0.15 benötigt den R9-Sender. Erst umstellen, wenn beide Boards am Prüfstand verfügbar sind.
+R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R9 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die normale Steuerung benötigt die App mindestens den R9-Sender. Erst umstellen, wenn beide Boards am Prüfstand verfügbar sind.
 
 ## Einrichten über USB
 
@@ -60,7 +64,7 @@ Die T114-Variante ist für ein Board ohne Display und mit W-Bus-Transceiver ausg
 
 ## Android und Updates
 
-Unter Windows mit JDK 21, Android SDK 35 und Build Tools 35.0.0 im Projektordner `./Android/build.ps1 -Sdk <SDK-Pfad> -Out ./build/android` aufrufen. Das Skript erzeugt eine Test-APK mit lokalem Debug-Zertifikat. Die App kann ohne eingebettetes Updatepaket gebaut werden. Fehlt `Android/assets/update.der`, übernimmt das Build-Skript den öffentlichen Prüfschlüssel aus `Android/project-update-key.b64`. Für eigene Releases vor dem Build einen eigenen öffentlichen Schlüssel hinterlegen. Ein geprüftes Offline-Paket kann als `Android/assets/w447.ota` eingebettet werden.
+Unter Windows mit JDK 21, Android SDK 35 und Build Tools 35.0.0 im Projektordner `./Android/build.ps1 -Sdk <SDK-Pfad> -Out ./build/android` aufrufen. Das Skript erzeugt eine Test-APK mit lokalem Debug-Zertifikat. Die App kann ohne eingebettetes Updatepaket gebaut werden. Fehlt `Android/assets/update.der`, übernimmt das Build-Skript den öffentlichen Prüfschlüssel aus `Android/project-update-key.b64`. Für eigene Releases vor dem Build einen eigenen öffentlichen Schlüssel hinterlegen. Ein geprüftes Offline-Paket kann mit `-IncludeFirmware` als `Android/assets/w447.ota` eingebettet werden.
 
 ### Aktualisierungen
 
@@ -70,7 +74,7 @@ Im Menü **Firmware & Updates → Auf GitHub nach Updates suchen** ruft die App 
 
 ## Tests und Simulator
 
-- `./Tests/Pruefen.ps1 -Build ./build/test` prüft das Java-Protokoll. Mit `-Packages <Ordner>` werden zusätzlich lokale R9-Pakete und die Signatur geprüft.
+- `./Tests/Pruefen.ps1 -Build ./build/test` prüft das Java-Protokoll. Mit `-Packages <Ordner>` werden zusätzlich lokale R10-Pakete und die Signatur geprüft.
 - `python Tests/test_controller.py` prüft den Controller auf einem emulierten Cortex-M4. `python Tests/test_pair.py` prüft die Zuordnung für beide Boards mit einer simulierten Dateischnittstelle. Erfordert `arm-none-eabi-g++`, `pyelftools` und `unicorn`.
 - [Simulator](Simulator/) enthält das ältere Windows-Heizungsmodell in C#. Der Modelltest läuft mit `--selftest`. Für serielle Simulation wäre die passende separate USB-Simulator-Firmware erforderlich. Die beiliegende T114-Firmware ist die Fahrzeugvariante.
 

@@ -6,7 +6,7 @@ import java.security.SecureRandom;
 
 // Subset of Meshtastic 2.7.26 mesh.proto used by the paired USB client.
 final class Wire {
-    static final int START=1, STOP=2, STATUS=3, SAMPLE=4, ADJUST=5, INFO=6, UPDATE=8;
+    static final int START=1, STOP=2, STATUS=3, SAMPLE=4, ADJUST=5, INFO=6, UPDATE=8, BT_ON=9, BT_OFF=10, HOURS=11, ERRORS=12;
     static final SecureRandom rng=new SecureRandom();
     static int id(){int n;do{n=rng.nextInt();}while(n==0);return n;}
     static class PB extends ByteArrayOutputStream {
@@ -85,17 +85,18 @@ final class Wire {
             this(cmd,t,m,now,false);
         }
         Job(int cmd,int t,int m,long now,boolean version){
-            if(cmd<1||(cmd>6&&cmd!=UPDATE)||t<5||t>35||m<5||m>120)throw new IllegalArgumentException();
+            if(cmd<1||cmd==7||cmd>ERRORS||t<5||t>35||m<5||m>120)throw new IllegalArgumentException();
             boolean heat=cmd==START||cmd==ADJUST;
             command=cmd;temp=heat?t:24;minutes=heat?m:40;deadline=now+18000;
             withVersion=cmd==INFO||(version&&read());
             if(read()){
                 rng.nextBytes(token);
                 token[0]='R';token[1]='5';token[2]=(byte)(withVersion?1:0);
-                if(cmd==SAMPLE)deadline=now+40000;
+                if(cmd==SAMPLE||diagnostic())deadline=now+40000;
             }
         }
-        boolean read(){return command==SAMPLE||command==STATUS||command==INFO;}
+        boolean diagnostic(){return command==HOURS||command==ERRORS;}
+        boolean read(){return diagnostic()||command==SAMPLE||command==STATUS||command==INFO;}
         byte[] frame(){
             return ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).put((byte)87).put((byte)2)
                 .put((byte)phase).put((byte)command).putInt(nonce).put(token).put((byte)0)
@@ -106,7 +107,7 @@ final class Wire {
             phase=3;deadline=now+(command==SAMPLE?40000:read()?21000:49000);return true;
         }
         Result receive(byte[] p,long now){
-            if(p==null||now>=deadline||(p.length!=28&&p.length!=32&&p.length!=56&&p.length!=40))return null;
+            if(p==null||now>=deadline||p.length<28||p.length>91||(!diagnostic()&&p.length!=28&&p.length!=32&&p.length!=56&&p.length!=40))return null;
             ByteBuffer b=ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
             if(b.get()!=87||b.get()!=2)return null;
             int incoming=b.get()&255;
@@ -121,7 +122,19 @@ final class Wire {
                 if(read()&&Arrays.equals(tok,token))return null;
                 token=tok;phase=2;sendAfter=now+2000;return null;
             }
-            if(command==UPDATE){
+            if(diagnostic()){
+                if(!direct||!Arrays.equals(tok,token)||p.length<32||code<3||code==4||(code!=6&&remaining!=0))return null;
+                Result diag=new Result(code,t,m,reason,remaining);
+                if(p.length==32){
+                    diag.readError=p[29]&255;
+                    if(diag.readError<0x81||diag.readError>0x8e)return null;
+                }else{
+                    diag.diagnostic=Arrays.copyOfRange(p,32,p.length);
+                    if(!Diagnostics.valid(command,diag.diagnostic))return null;
+                }
+                phase=4;return diag;
+            }
+            if(command==UPDATE||command==BT_ON){
                 if(phase!=3||!Arrays.equals(tok,token)||remaining!=0)return null;
                 if(code==3 && p.length==28){phase=4;return new Result(3,t,m,0,0);}
                 if(code!=1||p.length!=40)return null;
@@ -147,7 +160,7 @@ final class Wire {
     static class Result {
         final int code,target,duration,reason,left;
         int temp,mv,flame=-1,readError;
-        String firmware,pin,address;byte[] proof;
+        String firmware,pin,address;byte[] proof,diagnostic;
         Result(int c,int t,int d,int r,int l){code=c;target=t;duration=d;reason=r;left=l;}
         boolean active(){return code==6||code==1;}
     }

@@ -11,12 +11,42 @@ import android.widget.*;
 import java.util.*;
 
 public final class Home extends Activity {
+    final AppRelease releases=new AppRelease(this);
     private static final String PERMIT="de.vito.fernwaerme.USB";
     private static final int INK=0xfff4f7fb,MUTED=0xffb0bfd0,BLUE=0xff48baff,FIRE=0xffffa36b,
         ORANGE=0xffff913b,PAPER=0xff090c10,WHITE=Color.WHITE,SOFT=0xff202b37,CARD=0xff141b24;
     private LinearLayout body;
     private TextView brand,status,actual,target,remaining,voltage,flame,reception,details;
-    private Button connection,start,stop,pair,list,disconnect;
+    private Button connection,start,stop,pair,list,disconnect,hours,faults,closeRemote;
+    private Switch t114Switch;
+    void showDiagnostic(int cmd,String text){
+        if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle(cmd==Wire.HOURS?"Betriebsstunden":"Fehlerspeicher")
+            .setMessage(text).setPositiveButton("Schließen",null).show();
+    }
+    void toggleDirect(){
+        Session s=Session.current;
+        boolean on=s!=null&&s.direct();
+        t114Switch.setChecked(on);
+        if(s==null||!s.ready||s.busy||s.sampling)return;
+        if(!on){
+            if(Build.VERSION.SDK_INT>=31&&(checkSelfPermission("android.permission.BLUETOOTH_SCAN")!=0||
+                 checkSelfPermission("android.permission.BLUETOOTH_CONNECT")!=0)){
+                requestPermissions(new String[]{"android.permission.BLUETOOTH_SCAN","android.permission.BLUETOOTH_CONNECT"},85);return;
+            }
+            if(Build.VERSION.SDK_INT<31&&checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")!=0){
+                requestPermissions(new String[]{"android.permission.ACCESS_FINE_LOCATION"},85);return;
+            }
+            android.bluetooth.BluetoothAdapter a=getSystemService(android.bluetooth.BluetoothManager.class).getAdapter();
+            if(a==null||!a.isEnabled()){Toast.makeText(this,"Bitte Bluetooth einschalten",Toast.LENGTH_LONG).show();return;}
+        }
+        new AlertDialog.Builder(this).setTitle(on?"T114 Bluetooth beenden?":DirectLease.present(this)?"Mit T114 erneut verbinden?":"T114 Bluetooth für 6 Stunden aktivieren?")
+            .setMessage(on?"Der Heizzyklus läuft weiter. Die App versucht, den XIAO wieder zu verbinden.":
+                DirectLease.present(this)?"Das bestehende Zeitfenster läuft weiter.":
+                "Den XIAO bis zur Bestätigung „T114 direkt“ eingeschaltet lassen. Danach genügt die Nähe zum T114. Das Fenster endet automatisch nach sechs Stunden.")
+            .setNegativeButton("Abbrechen",null).setPositiveButton(on?"Beenden":"Aktivieren",(dialog,id)->{
+                if(s==Session.current&&on==s.direct())s.request(on?Wire.BT_OFF:Wire.BT_ON,24,40);
+            }).show();
+    }
     private ImageView refresh;
     private Pairing bluetooth;
     UsbSetup setup;
@@ -223,6 +253,14 @@ public final class Home extends Activity {
         header(menu,"Mein Vito");inset();
         TextView title=serif("Verbindung",26);add(title,20);
         details=title("",15,MUTED,15);details.setLineSpacing(dp(6),1);
+        t114Switch=new Switch(this);t114Switch.setText("T114 BT aktivieren");t114Switch.setTextColor(INK);
+        t114Switch.setTextSize(17);t114Switch.setMinHeight(dp(52));t114Switch.setSwitchPadding(dp(12));
+        t114Switch.setOnClickListener(v->toggleDirect());add(t114Switch,14);
+        hours=action("Betriebsstunden lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.HOURS,24,40);});
+        faults=action("Fehlerspeicher lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.ERRORS,24,40);});
+        closeRemote=action("T114 BT über LoRa beenden",0,false,10,v->{
+            Session s=Session.current;if(s!=null&&!s.direct())s.request(Wire.BT_OFF,24,40);
+        });
         action("Gerätepaar über USB einrichten",0,true,17,v->UsbSetup.show(this));
         action("Firmware & Updates",0,true,17,v->UpdateFlow.show(this));
         pair=action("Bluetooth über USB einrichten",0,true,20,v->bluetooth.start());
@@ -342,6 +380,7 @@ public final class Home extends Activity {
         editor.setBackground(shade);
         bluetooth=new Pairing(this);cockpit();accessories();buildEditor();show(home);
         setContentView(root);
+        releases.start();
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)
             {permissionPending=true;requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},41);}
     }
@@ -351,8 +390,13 @@ public final class Home extends Activity {
         useUsb(true);
     }
     void useUsb(boolean fallback){
-        if(UsbSetup.open)return;
+        if(UsbSetup.open||(Session.current!=null&&Session.current.direct()))return;
         if(pending!=null)return;
+        if(fallback&&Session.current==null&&DirectLease.present(this)){
+            if(DirectLease.restore(this)!=null){
+                startForegroundService(new Intent(this,Session.class).putExtra("resumeDirect",true).putExtra("task",getTaskId()));return;
+            }
+        }
         if(fallback)usbDeclined=false;
         pending=null;
         for(UsbDevice d:usb.getDeviceList().values())if(Cdc.candidate(d)){
@@ -367,7 +411,7 @@ public final class Home extends Activity {
         usb.requestPermission(d,PendingIntent.getBroadcast(this,1,new Intent(PERMIT).setPackage(getPackageName()),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
     }
     void open(){
-        if(UsbSetup.open){pending=null;return;}
+        if(UsbSetup.open||(Session.current!=null&&Session.current.direct())){pending=null;return;}
         if(pending==null)return;
         if(Session.current!=null&&!Session.current.wireless){
             UsbDevice again=usb.getDeviceList().get(pending);
@@ -399,11 +443,11 @@ public final class Home extends Activity {
         status.setVisibility(label.isEmpty()?View.GONE:View.VISIBLE);status.setText(label);
         state.setText(active?"Aktiv":idle?"Inaktiv":"–");state.setTextColor(active?FIRE:MUTED);
         warmth.setVisibility(active?View.VISIBLE:View.GONE);
-        transport.setText(!ready?"Offline":s.wireless?"Bluetooth":"USB-C");
-        linkSymbol.setImageResource(ready&&!s.wireless?R.drawable.v_usb:R.drawable.v_bt);
+        transport.setText(!ready?"Offline":s.direct()?"T114":s.wireless?"Bluetooth":"USB-C");
+        linkSymbol.setImageResource(ready&&!s.direct()&&!s.wireless?R.drawable.v_usb:R.drawable.v_bt);
         linkSymbol.setColorFilter(ready?BLUE:MUTED);
         int percent=ready?s.loRaPercent:-1;
-        reception.setText(percent<0?"LoRa –":"LoRa "+percent+" %");bars.set(percent);
+        reception.setText(ready&&s.direct()?"BT direkt":percent<0?"LoRa –":"LoRa "+percent+" %");bars.set(percent);
         lastReading.setVisibility(any?View.VISIBLE:View.GONE);
         lastReading.setText(!any?"":(old?"Veralteter Messwert · ":"Letzte Messung um ")+s.history.timestamp()+" Uhr"+Monitoring.elapsedLabel(s.sampleMillis));
         plotTitle.setText(any?"Letzte Messung um "+s.history.timestamp()+" Uhr":"Noch keine Messwerte in dieser Sitzung.");
@@ -450,11 +494,24 @@ public final class Home extends Activity {
         caption.setSpan(new android.text.style.ForegroundColorSpan(linked?0xff6be0bc:MUTED),0,1,33);
         brand.setText(caption);
         Local.State info=s==null?null:s.local;
-        boolean available=s!=null&&!s.wireless&&s.ready&&info!=null;
+        boolean direct=s!=null&&s.direct();
+        boolean can=linked&&!s.busy&&!s.sampling&&!UpdateFlow.running()&&!UpdateFlow.verifying();
+        t114Switch.setChecked(direct);
+        t114Switch.setEnabled(can&&(direct||UpdateBundle.revision(s.remote)>=10));
+        t114Switch.setText(direct?"T114 BT · "+s.minutesLeft()+" min":DirectLease.present(this)?"T114 BT erneut verbinden":"T114 BT aktivieren");
+        for(Button b:new Button[]{hours,faults}){b.setVisibility(direct?View.VISIBLE:View.GONE);b.setEnabled(can);}
+        closeRemote.setVisibility(!direct&&linked&&UpdateBundle.revision(s.remote)>=10?View.VISIBLE:View.GONE);
+        closeRemote.setEnabled(can);
+        boolean available=!direct&&s!=null&&!s.wireless&&s.ready&&info!=null;
         pair.setVisibility(available?View.VISIBLE:View.GONE);list.setVisibility(available?View.VISIBLE:View.GONE);
         if(s==null){
             details.setText("Ersteinrichtung mit USB-Datenkabel. Danach verbindet sich die App beim Öffnen automatisch. USB hat Vorrang.");
             displayed=null;bluetooth.cancel("");return;
+        }
+        if(direct){
+            details.setText(!s.pinHint.isEmpty()?"Einmal-PIN für W447-T114    "+s.pinHint+"\nIm Android-Kopplungsdialog eingeben.":
+                (linked?"T114 direkt · "+s.remote+"\nXIAO kann ausgeschaltet werden. Diagnose nur lesend.":"Verbinde direkt mit W447-T114 …"));
+            return;
         }
         String path=s.wireless?"Bluetooth LE"+(s.rssi==0?"":" · "+s.rssi+" dBm"):"USB-C";
         details.setText("w447-webasto    /    "+path+"\nXIAO    "+(info==null?"–":info.version)+
@@ -468,6 +525,7 @@ public final class Home extends Activity {
         if(!UpdateFlow.running()&&s.wireless&&pending==null&&Session.screen==this&&isResumedHere)useUsb(false);
     }
     private boolean isResumedHere,autoOpen,permissionPending;
+    boolean updateVisible(){return isResumedHere&&!permissionPending&&pending==null;}
     private void tryOpening(){
         if(!isResumedHere||!autoOpen||pending!=null||permissionPending)return;
         autoOpen=false;
@@ -477,6 +535,7 @@ public final class Home extends Activity {
     }
     @Override protected void onActivityResult(int request,int status,Intent data){
         super.onActivityResult(request,status,data);
+        if(request==AppRelease.PERMISSION)releases.permissionReturned();
         if(request==82&&status==RESULT_OK&&data!=null&&data.getData()!=null)UpdateFlow.importUri(this,data.getData());
     }
     public void onRequestPermissionsResult(int code,String[] p,int[] grants){
@@ -492,7 +551,11 @@ public final class Home extends Activity {
     protected void onResume(){super.onResume();isResumedHere=true;tryOpening();if(pending!=null){UsbDevice d=usb.getDeviceList().get(pending);if(d==null)pending=null;else if(usb.hasPermission(d))open();}
         else if(Session.current!=null&&Session.current.wireless)useUsb(false);}
     protected void onStop(){if(Session.screen==this)Session.screen=null;super.onStop();}
-    protected void onDestroy(){UsbSetup.close(this);bluetooth.cancel("");unregisterReceiver(receiver);super.onDestroy();}
+    @Override public void onWindowFocusChanged(boolean focus){
+        super.onWindowFocusChanged(focus);
+        if(focus)releases.foreground();
+    }
+    protected void onDestroy(){releases.close();UsbSetup.close(this);bluetooth.cancel("");unregisterReceiver(receiver);super.onDestroy();}
     final class Bars extends View {
         private int percent=-1;
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);

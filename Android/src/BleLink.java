@@ -25,6 +25,17 @@ final class BleLink extends BluetoothGattCallback implements Link {
     private volatile int mtu=23,rssi;
     private long limit,nextRssi,lastRead;
     private BluetoothGatt g;
+    private final byte[] ticket;
+    private final BlockingQueue<byte[]> replies=new ArrayBlockingQueue<>(8);
+    private void changed(BluetoothGattCharacteristic c,byte[] v){
+        if(ticket==null){more.set(true);return;}
+        if(c==rx&&v!=null&&v.length>=28&&v.length<=91)replies.offer(v.clone());
+    }
+    byte[] directRead()throws IOException {
+        if(dead||ticket==null)throw new IOException();
+        try{return replies.poll(100,TimeUnit.MILLISECONDS);}
+        catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}
+    }
     private BluetoothGattCharacteristic tx,rx;
     private static long now(){return SystemClock.elapsedRealtime();}
     public void onConnectionStateChange(BluetoothGatt b,int s,int state){
@@ -39,8 +50,8 @@ final class BleLink extends BluetoothGattCallback implements Link {
         byte[] v=c.getValue();q.offer(new Event(READ,s,v==null?new byte[0]:v.clone()));
     }
     public void onCharacteristicRead(BluetoothGatt b,BluetoothGattCharacteristic c,byte[] v,int s){q.offer(new Event(READ,s,v.clone()));}
-    public void onCharacteristicChanged(BluetoothGatt b,BluetoothGattCharacteristic c){more.set(true);}
-    public void onCharacteristicChanged(BluetoothGatt b,BluetoothGattCharacteristic c,byte[] v){more.set(true);}
+    public void onCharacteristicChanged(BluetoothGatt b,BluetoothGattCharacteristic c){changed(c,c.getValue());}
+    public void onCharacteristicChanged(BluetoothGatt b,BluetoothGattCharacteristic c,byte[] v){changed(c,v);}
     public void onReadRemoteRssi(BluetoothGatt b,int r,int s){rssi=s==0?r:0;q.offer(new Event(RSSI,0,null));}
     private byte[] await(boolean ok,int type,int ms)throws IOException{
         long end=Math.min(limit,now()+ms);
@@ -55,7 +66,9 @@ final class BleLink extends BluetoothGattCallback implements Link {
         }catch(InterruptedException ex){Thread.currentThread().interrupt();}
         throw new IOException("GATT "+type);
     }
-    BleLink(Context c,BluetoothDevice peer,long deadline)throws IOException{
+    BleLink(Context c,BluetoothDevice peer,long deadline)throws IOException{this(c,peer,deadline,null);}
+    BleLink(Context c,BluetoothDevice peer,long deadline,byte[] proof)throws IOException{
+        ticket=proof==null?null:proof.clone();
         if(peer.getBondState()!=BluetoothDevice.BOND_BONDED)throw new IOException();
         limit=deadline;
         try{
@@ -64,10 +77,11 @@ final class BleLink extends BluetoothGattCallback implements Link {
             await(g.requestMtu(247),MTU,3500);
             if(mtu<115)throw new IOException("MTU");
             await(g.discoverServices(),DISCOVER,4500);
-            BluetoothGattService svc=g.getService(SERVICE);
+            BluetoothGattService svc=g.getService(ticket==null?SERVICE:UpdateFlow.SERVICE);
             if(svc==null)throw new IOException();
-            tx=svc.getCharacteristic(TX);rx=svc.getCharacteristic(RX);
-            BluetoothGattCharacteristic count=svc.getCharacteristic(NUM);
+            tx=svc.getCharacteristic(ticket==null?TX:UUID.fromString("197a4472-6e9a-471d-81ab-0f50fd268a20"));
+            rx=svc.getCharacteristic(ticket==null?RX:UUID.fromString("197a4473-6e9a-471d-81ab-0f50fd268a20"));
+            BluetoothGattCharacteristic count=ticket==null?svc.getCharacteristic(NUM):rx;
             if(tx==null||rx==null||count==null||!g.setCharacteristicNotification(count,true))throw new IOException();
             BluetoothGattDescriptor desc=count.getDescriptor(CCC);
             if(desc==null)throw new IOException();
@@ -87,6 +101,10 @@ final class BleLink extends BluetoothGattCallback implements Link {
         return address;
     }
     public void send(byte[] b)throws IOException{
+        if(ticket!=null){
+            if(b.length!=28||ticket.length!=12)throw new IOException();
+            byte[] data=new byte[40];System.arraycopy(ticket,0,data,0,12);System.arraycopy(b,0,data,12,28);b=data;
+        }
         if(dead||b.length>mtu-3)throw new IOException();
         tx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
         tx.setValue(b);
@@ -109,6 +127,7 @@ final class BleLink extends BluetoothGattCallback implements Link {
     }
     public int signal(){return rssi;}
     public void close(){
+        if(ticket!=null)java.util.Arrays.fill(ticket,(byte)0);replies.clear();
         dead=true;
         if(g!=null){try{g.disconnect();}catch(RuntimeException ignored){}
             try{g.close();}catch(RuntimeException ignored){}g=null;}

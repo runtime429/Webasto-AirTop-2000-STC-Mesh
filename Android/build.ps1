@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Sdk,[Parameter(Mandatory=$true)][string]$Out)
+param([Parameter(Mandatory=$true)][string]$Sdk,[Parameter(Mandatory=$true)][string]$Out,[switch]$IncludeFirmware)
 $ErrorActionPreference='Stop'
 New-Item -ItemType Directory -Force "$PSScriptRoot/assets" | Out-Null
 if(!(Test-Path "$PSScriptRoot/assets/update.der")){
@@ -21,7 +21,10 @@ New-Item "$Tmp/classes","$Tmp/gen" -ItemType Directory -Force | Out-Null
 $env:TMP=$Tmp
 $env:TEMP=$Tmp
 Invoke-BuildTool "$Build/aapt2.exe" @('compile','--dir',"$PSScriptRoot/res",'-o',"$Tmp/res.zip")
-Invoke-BuildTool "$Build/aapt2.exe" @('link','-I',$Jar,'--manifest',"$PSScriptRoot/AndroidManifest.xml",'--java',"$Tmp/gen",'--version-code','15','--version-name','0.15-r9','-A',"$PSScriptRoot/assets",'-o',"$Tmp/base.apk","$Tmp/res.zip")
+New-Item "$Tmp/assets" -ItemType Directory | Out-Null
+Copy-Item "$PSScriptRoot/assets/update.der" "$Tmp/assets/update.der"
+if($IncludeFirmware){Copy-Item "$PSScriptRoot/assets/w447.ota" "$Tmp/assets/w447.ota"}
+Invoke-BuildTool "$Build/aapt2.exe" @('link','-I',$Jar,'--manifest',"$PSScriptRoot/AndroidManifest.xml",'--java',"$Tmp/gen",'--version-code','17','--version-name','0.17','-A',"$Tmp/assets",'-o',"$Tmp/base.apk","$Tmp/res.zip")
 $files=(Get-ChildItem "$PSScriptRoot/src","$Tmp/gen" -Filter *.java -Recurse).FullName
 Invoke-BuildTool javac (@('-encoding','UTF-8','--release','11','-classpath',"$Jar;$PSScriptRoot/lib/*",'-d',"$Tmp/classes")+$files)
 Invoke-BuildTool jar @('cf',"$Tmp/app.jar",'-C',"$Tmp/classes",'.')

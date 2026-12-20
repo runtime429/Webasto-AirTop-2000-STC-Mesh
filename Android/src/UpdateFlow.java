@@ -18,7 +18,7 @@ final class UpdateFlow {
     static final UUID SERVICE=UUID.fromString("197a4470-6e9a-471d-81ab-0f50fd268a20");
     static final UUID CONTROL=UUID.fromString("197a4471-6e9a-471d-81ab-0f50fd268a20");
     private static final Handler ui=new Handler(Looper.getMainLooper());
-    private static volatile String status="APK-Paket · Offline verfügbar";
+    private static volatile String status="Firmwarepaket wird geprüft";
     private static volatile int stage; // 1 release, 2 direct link, 3 DFU, 4 version check
     private static volatile boolean receiver,importing;
     private static volatile int percent=-1,epoch;
@@ -81,7 +81,9 @@ final class UpdateFlow {
                     state("Signatur geprüft · Paket R"+checked.revision+" importiert");
                 }
                 bundle=checked;
-            }catch(ReleaseDownload.Missing e){state("Noch kein öffentliches Update verfügbar");}
+                if(uri==null&&!online)state("Firmwarepaket R"+checked.revision+" · Signatur geprüft");
+            }catch(ReleaseDownload.Missing e){state("Noch kein öffentliches Firmwarepaket verfügbar");}
+             catch(FileNotFoundException e){state(uri==null&&!online?"Kein Firmwarepaket hinterlegt · separat importieren":"Datei nicht verfügbar");}
              catch(Exception e){state(online?"Abruf oder Prüfung fehlgeschlagen · bisheriges Paket bleibt erhalten":"Kein gültiges Updatepaket verfügbar");}
             finally{importing=false;}
         },"W447-package").start();
@@ -97,11 +99,12 @@ final class UpdateFlow {
         message.setTextSize(16);message.setTextColor(0xff9ad4ff);message.setPadding(0,d/2,0,d/2);
         hint.setTextSize(14);hint.setText("Für das Update am Fahrzeug bleiben. Beide Geräte mit Strom versorgen. Nur bei ausgeschalteter Heizung nach dem Nachlauf starten.");
         ProgressBar progress=new ProgressBar(h,null,android.R.attr.progressBarStyleHorizontal);
-        Button github=new Button(h),t=new Button(h),x=new Button(h),file=new Button(h),retry=new Button(h);
-        for(Button b:new Button[]{t,x,file,retry,github})b.setAllCaps(false);
-        github.setText("Auf GitHub nach Updates suchen");github.setOnClickListener(v->load(h,null,true));
+        Button apk=new Button(h),github=new Button(h),t=new Button(h),x=new Button(h),file=new Button(h),retry=new Button(h);
+        for(Button b:new Button[]{t,x,file,retry,github,apk})b.setAllCaps(false);
+        AppRelease.bind(h,apk);
+        github.setText("Firmware auf GitHub prüfen");github.setOnClickListener(v->load(h,null,true));
         file.setText("Signierte Datei öffnen");retry.setText("Abgebrochenes Update wiederholen");
-        for(View v:new View[]{versions,message,progress,t,x,github,file,retry,hint})body.addView(v);
+        for(View v:new View[]{versions,message,progress,t,x,github,file,apk,retry,hint})body.addView(v);
         ScrollView scroll=new ScrollView(h);scroll.addView(body);
         AlertDialog box=new AlertDialog.Builder(h).setTitle("Firmware & Updates").setView(scroll).setNegativeButton("Schließen",null).create();
         t.setOnClickListener(v->ask(h,true,false));x.setOnClickListener(v->ask(h,false,false));
@@ -119,7 +122,7 @@ final class UpdateFlow {
                 progress.setVisibility(stage!=0||importing?View.VISIBLE:View.GONE);
                 progress.setIndeterminate(percent<0);if(percent>=0)progress.setProgress(percent);
                 boolean idle=stage==0&&!importing&&r>0;
-                boolean ok=idle&&s!=null&&s.ready&&!s.busy&&!s.sampling&&!s.active;
+                boolean ok=idle&&s!=null&&!s.direct()&&s.ready&&!s.busy&&!s.sampling&&!s.active;
                 int tr=UpdateBundle.revision(tv),xr=UpdateBundle.revision(xv);
                 t.setText(tr==r?"T114 · R"+r+" erneut installieren":"T114 aktualisieren");
                 x.setText(xr==r?"XIAO · R"+r+" erneut installieren":"XIAO aktualisieren");
@@ -152,7 +155,7 @@ final class UpdateFlow {
     private static void begin(Home h,boolean t,boolean retry,UpdateBundle chosen){
         if(stage!=0||importing||chosen!=bundle)return;
         Session s=Session.current;
-        if((!retry&&s==null)||(s!=null&&(s.active||s.busy||s.sampling)))return;
+        if((!retry&&s==null)||(s!=null&&(s.direct()||s.active||s.busy||s.sampling)))return;
         if(!retry){
             int r=UpdateBundle.revision(t?s.remote:s.local==null?null:s.local.version);
             if(r<9||r>chosen.revision)return;
@@ -180,7 +183,7 @@ final class UpdateFlow {
         launch(address,false);
         SystemClock.sleep(2200);
     }
-    private static BluetoothDevice findReceiver(String address)throws Exception {
+    static BluetoothDevice findReceiver(String address)throws Exception {
         BluetoothAdapter adapter=app.getSystemService(BluetoothManager.class).getAdapter();
         if(adapter==null||!adapter.isEnabled())throw new IOException();
         BluetoothLeScanner scanner=adapter.getBluetoothLeScanner();

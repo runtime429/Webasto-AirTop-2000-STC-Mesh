@@ -25,17 +25,17 @@ final class UpdateTest {
         Wire.Result result=j.receive(r,22800);
         check(result!=null&&"481521".equals(result.pin)&&"06:05:04:03:02:01".equals(result.address));
         check(j.receive(r,23000)==null);
-        check(UpdateBundle.revision("SIM-R9-2.7.26")==-1);
-        check(UpdateBundle.revision("R9-2.7.26.54e0d8d")==9);
+        check(UpdateBundle.revision("SIM-R10-2.7.26")==-1);
+        check(UpdateBundle.revision("R10-2.7.26.54e0d8d")==10);
         System.out.println("OK radio challenge, malformed messages, late result, replay, model filter");
         if(args.length==0)return;
         byte[] f=Files.readAllBytes(Paths.get(args[0])),k=Files.readAllBytes(Paths.get(args[1]));
-        UpdateBundle u=new UpdateBundle(f,k,9);
-        check(u.revision==9);
+        UpdateBundle u=new UpdateBundle(f,k,10);
+        check(u.revision==10);
         for(int p:new int[]{0,9,16,30,f.length/2,f.length-1}){
-            byte[] tampered=f.clone();tampered[p]^=1;bad(tampered,k,9);
+            byte[] tampered=f.clone();tampered[p]^=1;bad(tampered,k,10);
         }
-        bad(f,k,10);bad(Arrays.copyOf(f,f.length-1),k,9);
+        bad(f,k,11);bad(Arrays.copyOf(f,f.length-1),k,10);
         check(Arrays.equals(u.image(true),Files.readAllBytes(Paths.get(args[2]))));
         check(Arrays.equals(u.image(false),Files.readAllBytes(Paths.get(args[3]))));
         System.out.println("OK signature, target selection, truncation, changed data, rollback protection");
