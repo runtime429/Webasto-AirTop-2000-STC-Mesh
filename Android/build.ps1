@@ -24,7 +24,7 @@ Invoke-BuildTool "$Build/aapt2.exe" @('compile','--dir',"$PSScriptRoot/res",'-o'
 New-Item "$Tmp/assets" -ItemType Directory | Out-Null
 Copy-Item "$PSScriptRoot/assets/update.der" "$Tmp/assets/update.der"
 if($IncludeFirmware){Copy-Item "$PSScriptRoot/assets/w447.ota" "$Tmp/assets/w447.ota"}
-Invoke-BuildTool "$Build/aapt2.exe" @('link','-I',$Jar,'--manifest',"$PSScriptRoot/AndroidManifest.xml",'--java',"$Tmp/gen",'--version-code','17','--version-name','0.17','-A',"$Tmp/assets",'-o',"$Tmp/base.apk","$Tmp/res.zip")
+Invoke-BuildTool "$Build/aapt2.exe" @('link','-I',$Jar,'--manifest',"$PSScriptRoot/AndroidManifest.xml",'--java',"$Tmp/gen",'--version-code','18','--version-name','0.18','-A',"$Tmp/assets",'-o',"$Tmp/base.apk","$Tmp/res.zip")
 $files=(Get-ChildItem "$PSScriptRoot/src","$Tmp/gen" -Filter *.java -Recurse).FullName
 Invoke-BuildTool javac (@('-encoding','UTF-8','--release','11','-classpath',"$Jar;$PSScriptRoot/lib/*",'-d',"$Tmp/classes")+$files)
 Invoke-BuildTool jar @('cf',"$Tmp/app.jar",'-C',"$Tmp/classes",'.')

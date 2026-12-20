@@ -22,6 +22,7 @@
       </intent-filter>
     </activity>
     <service android:name=".Updater" android:exported="false" android:foregroundServiceType="connectedDevice"/>
+    <service android:name=".UsbFlasher" android:exported="false" android:foregroundServiceType="connectedDevice"/>
     <service android:name=".Session" android:exported="false" android:foregroundServiceType="connectedDevice"/>
   </application>
 </manifest>

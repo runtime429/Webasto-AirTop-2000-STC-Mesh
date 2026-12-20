@@ -28,14 +28,33 @@ final class UpdateFlow {
     private static volatile UpdateBundle bundle;
     private static DfuProgressListenerAdapter listener;
     private static volatile String displayPin="";
-    static boolean running(){return stage>0&&stage<4;}
+    static boolean running(){return stage!=0&&stage!=4;}
+    static boolean usbRunning(){return stage==5;}
+    static boolean usbAllowed(UpdateBundle candidate){
+        Session s=Session.current;
+        if(stage!=0||importing||candidate==null||candidate!=bundle||UsbSetup.open)return false;
+        return s==null||(!s.active&&!s.busy&&!s.sampling&&!s.direct());
+    }
+    static synchronized boolean reserveUsb(UpdateBundle candidate,boolean t){
+        if(!usbAllowed(candidate))return false;
+        Session s=Session.current;
+        if(s!=null&&UpdateBundle.revision(t?s.remote:s.local==null?null:s.local.version)>candidate.revision)return false;
+        ++epoch;receiver=t;target=candidate.revision;percent=-1;stage=5;
+        state("USB-Verbindung wird vorbereitet …");
+        if(s!=null)s.end("USB-Update");
+        return true;
+    }
+    static UpdateBundle usbBundle(){return usbRunning()?bundle:null;}
+    static void usbProgress(String text,int n){if(usbRunning()){state(text);percent=n;}}
+    static void usbEnd(String text){if(usbRunning())complete(text);}
     static boolean verifying(){return stage==4;}
     static boolean senderTransfer(){return !receiver&&(stage==2||stage==3);}
     static boolean isSender(){return !receiver;}
     static SharedPreferences prefs(){return app.getSharedPreferences("firmware",0);}
     static void state(String note){status=note;}
     static void fail(String text){
-        ui.post(()->complete(text));
+        int instance=epoch;
+        ui.post(()->{if(instance==epoch&&!usbRunning())complete(text);});
     }
     private static synchronized void complete(String text){
         ++epoch;
@@ -70,9 +89,12 @@ final class UpdateFlow {
         new Thread(()->{
             try{
                 File path=new File(app.getFilesDir(),"airtop-r9.ota");
-                byte[] raw=online?ReleaseDownload.fetch():UpdateBundle.read(uri!=null?app.getContentResolver().openInputStream(uri):
+                AppRelease.Catalog releases=online?AppRelease.catalog():null;
+                if(online&&releases.firmware==null)throw new ReleaseDownload.Missing();
+                byte[] raw=online?ReleaseDownload.fetch(releases.firmware,UpdateBundle.LIMIT):UpdateBundle.read(uri!=null?app.getContentResolver().openInputStream(uri):
                         path.exists()?new FileInputStream(path):app.getAssets().open("w447.ota"),UpdateBundle.LIMIT);
                 UpdateBundle checked=decode(raw);
+                if(online&&checked.revision!=releases.revision)throw new IOException();
                 if(uri!=null||online){
                     File temp=new File(app.getFilesDir(),"airtop-r9.tmp");
                     try(FileOutputStream file=new FileOutputStream(temp)){file.write(raw);file.getFD().sync();}
@@ -100,11 +122,14 @@ final class UpdateFlow {
         hint.setTextSize(14);hint.setText("Für das Update am Fahrzeug bleiben. Beide Geräte mit Strom versorgen. Nur bei ausgeschalteter Heizung nach dem Nachlauf starten.");
         ProgressBar progress=new ProgressBar(h,null,android.R.attr.progressBarStyleHorizontal);
         Button apk=new Button(h),github=new Button(h),t=new Button(h),x=new Button(h),file=new Button(h),retry=new Button(h);
-        for(Button b:new Button[]{t,x,file,retry,github,apk})b.setAllCaps(false);
+        Button usb=new Button(h);
+        usb.setText("USB · Board erkennen und installieren");
+        usb.setOnClickListener(v->UsbFlasher.ask(h,bundle));
+        for(Button b:new Button[]{t,x,file,retry,github,apk,usb})b.setAllCaps(false);
         AppRelease.bind(h,apk);
         github.setText("Firmware auf GitHub prüfen");github.setOnClickListener(v->load(h,null,true));
         file.setText("Signierte Datei öffnen");retry.setText("Abgebrochenes Update wiederholen");
-        for(View v:new View[]{versions,message,progress,t,x,github,file,apk,retry,hint})body.addView(v);
+        for(View v:new View[]{versions,message,progress,github,file,usb,t,x,retry,hint,apk})body.addView(v);
         ScrollView scroll=new ScrollView(h);scroll.addView(body);
         AlertDialog box=new AlertDialog.Builder(h).setTitle("Firmware & Updates").setView(scroll).setNegativeButton("Schließen",null).create();
         t.setOnClickListener(v->ask(h,true,false));x.setOnClickListener(v->ask(h,false,false));
@@ -122,10 +147,14 @@ final class UpdateFlow {
                 progress.setVisibility(stage!=0||importing?View.VISIBLE:View.GONE);
                 progress.setIndeterminate(percent<0);if(percent>=0)progress.setProgress(percent);
                 boolean idle=stage==0&&!importing&&r>0;
+                int offered=AppRelease.availableFirmware;
+                github.setText(offered>r?"Firmware R"+offered+" von GitHub laden":"Firmware auf GitHub prüfen");
                 boolean ok=idle&&s!=null&&!s.direct()&&s.ready&&!s.busy&&!s.sampling&&!s.active;
                 int tr=UpdateBundle.revision(tv),xr=UpdateBundle.revision(xv);
-                t.setText(tr==r?"T114 · R"+r+" erneut installieren":"T114 aktualisieren");
-                x.setText(xr==r?"XIAO · R"+r+" erneut installieren":"XIAO aktualisieren");
+                usb.setEnabled(usbAllowed(bundle));
+                t.setText("Bluetooth · T114"+(tr==r?" R"+r+" erneut installieren":" aktualisieren"));
+                x.setText("Bluetooth · XIAO"+(xr==r?" R"+r+" erneut installieren":" aktualisieren"));
+                hint.setText("Nur bei beendeter Heizung und nach dem Nachlauf aktualisieren. Stromversorgung aufrechterhalten.\n\nUSB · Nur ein Board am Prüfstand anschließen und zweimal Reset drücken. Bei R8 beide Boards einzeln per USB aktualisieren, anschließend das Paar neu einrichten.\n\nBluetooth · Ab R9. Mit dem XIAO verbinden, für das Sender-Update per Bluetooth. Das T114-Direktfenster vorher schließen.");
                 t.setEnabled(ok&&tr>=9&&tr<=r);x.setEnabled(ok&&s.wireless&&xr>=9&&xr<=r);
                 file.setEnabled(stage==0&&!importing);github.setEnabled(stage==0&&!importing);
                 retry.setVisibility(prefs().contains("retry")?View.VISIBLE:View.GONE);

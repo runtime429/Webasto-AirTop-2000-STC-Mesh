@@ -75,12 +75,13 @@ enum class ReadError : uint8_t {
 };
 inline Reading missing(ReadError error) { return {255,static_cast<uint8_t>(error),0}; }
 
-// The read-only path can only send wake-up and one sensor request.
+// The read-only path can only send wake-up and one whitelisted read request.
 template<class IO> struct IdleProbe {
     enum Stage : uint8_t { Off, Silence, Echo, Init, Probe, Ack, Settle, Sensor };
     Stage stage=Off;
     IO &io;
     OneShot sample{};
+    uint8_t kind=Sample;
     Reading value{};
     Parser parser{};
     bool done=false, limited=false;
@@ -88,15 +89,16 @@ template<class IO> struct IdleProbe {
     explicit IdleProbe(IO &port):io(port){}
     bool busy() const { return stage!=Off; }
     bool coolingDown() const { return limited && !due(ended,20000); }
-    bool begin(uint32_t now,bool powered=false,uint32_t observed=0){
+    bool begin(uint32_t now,bool powered=false,uint32_t observed=0,uint8_t type=Sample){
         if(busy()||done||coolingDown())return false;
-        value=Reading{};sample=OneShot{};parser.count=0;
+        if(type!=Sample&&type!=Hours&&type!=Errors)return false;
+        kind=type;value=Reading{};sample=OneShot{};parser.count=0;
         began=now-(powered&&observed<=busSilenceMs?observed:0);last=now;
         stage=Silence;if(!powered)io.power(true);return true;
     }
     void finish(uint32_t now,bool release=true,ReadError error=ReadError::Interrupted){
         if(!busy())return;
-        if(!value.millivolts)value=missing(error);
+        if(!value.millivolts && !sample.length)value=missing(error);
         if(release)io.power(false);
         stage=Off;ended=now;limited=true;done=true;
     }
@@ -122,16 +124,20 @@ template<class IO> struct IdleProbe {
         last=now;
         if(stage==Init&&!parser.count&&!b)return; // wake break
         if(stage==Sensor){
-            const uint8_t request[]={0x24,3,0x50,5,0x72};
-            const uint8_t response[]={0x42,11,0xd0,5};
+            uint8_t request[5];sample.request(request);
+            const uint8_t response[]={0x42,11,uint8_t(sample.op()|128),sample.index()};
             unsigned i=parser.count;
             if(!sample.echo && (i>=5||b!=request[i])){fail(now,ReadError::NoSensorEcho);return;}
-            if(sample.echo && i<4 && b!=response[i]){fail(now,ReadError::BadSensor);return;}
+            if(sample.echo&&i<4){
+                bool ok=kind==Errors&&i==1 ? (b>=4&&b<=62&&!(b&1)) : b==response[i];
+                if(!ok){fail(now,ReadError::BadSensor);return;}
+            }
+            bool end=sample.echo && i>=2 && i==unsigned(parser.bytes[1])+1;
             parser.push(b,[&](const uint8_t *p,unsigned n){
                 if(sample.parse(p,n,value))finish(now);
                 else if(n!=5)fail(now,ReadError::BadSensor);
             });
-            if(busy()&&i==12)fail(now,ReadError::BadSensor);
+            if(busy()&&end)fail(now,ReadError::BadSensor);
             return;
         }
         // The W447 can repeat INIT before MultiControl sends PROBE. The original deadline stays fixed.
@@ -153,8 +159,8 @@ template<class IO> struct IdleProbe {
             if(!io.lineClear()){fail(now,ReadError::LineLow);return;}
             stage=Echo;io.write(WakeFrames::WAKE,sizeof(WakeFrames::WAKE));
         }else if(stage==Settle&&due(last,500)){
-            if(!io.lineClear()||!sample.begin(now)){fail(now,ReadError::LineLow);return;}
-            const uint8_t msg[]={0x24,3,0x50,5,0x72};
+            if(!io.lineClear()||!sample.begin(now,kind)){fail(now,ReadError::LineLow);return;}
+            uint8_t msg[5];sample.request(msg);
             stage=Sensor;io.write(msg,sizeof(msg));
         }
     }
@@ -187,11 +193,11 @@ template<class IO> struct Controller {
         if(watch.listening)io.power(false);
         watch.clear();
     }
-    bool readIdle(uint32_t now){
+    bool readIdle(uint32_t now,uint8_t type=Sample){
         if(state!=Sleep||replyDue)return false;
         if(watch.listening && watch.expired(now))cancelWatch();
         if(watch.listening&&!io.lineClear()){watch.quietSince=now;return false;}
-        if(!idle.begin(now,watch.listening,watch.credit(now)))return false;
+        if(!idle.begin(now,watch.listening,watch.credit(now),type))return false;
         watch.resume=watch.listening;watch.listening=false;
         return true;
     }
@@ -400,10 +406,10 @@ template<class IO> struct Controller {
         case Lockout: if (due(entered,300000)) { reason=NoReason; change(Sleep,now); } break;
         }
     }
-    bool measure(OneShot &q,uint32_t now) {
+    bool measure(OneShot &q,uint32_t now,uint8_t type=Sample) {
         if (state!=Running || replyDue || !due(lastRx,150) || due(lastKeep,12000) ||
-            remaining(now)<=3 || !io.lineClear() || !q.begin(now)) return false;
-        const uint8_t msg[]={0x24,3,0x50,5,0x72};
+            remaining(now)<=3 || !io.lineClear() || !q.begin(now,type)) return false;
+        uint8_t msg[5];q.request(msg);
         lastTx=now;
         parser.count=0;
         io.write(msg,sizeof(msg));

@@ -14,8 +14,11 @@ final class ReleaseDownload {
             ("github.com".equals(host)||"release-assets.githubusercontent.com".equals(host)||
              "objects.githubusercontent.com".equals(host));
     }
-    static byte[] fetch() throws IOException {
-        return fetch(SOURCE,UpdateBundle.LIMIT);
+    static int firmwareRevision(boolean draft,boolean prerelease,String tag,String state,String name,String link,long size){
+        if(draft||prerelease||!"uploaded".equals(state)||!"w447.ota".equals(name)||
+            size<=200000||size>UpdateBundle.LIMIT||!tag.matches("r[1-9][0-9]{0,5}(-[A-Za-z0-9._-]+)?")||
+            !link.equals(ApkAsset.PREFIX+tag+"/w447.ota"))return -1;
+        return Integer.parseInt(tag.substring(1).split("-",2)[0]);
     }
     static byte[] fetch(String source,int limit) throws IOException {
         URL url=new URL(source);

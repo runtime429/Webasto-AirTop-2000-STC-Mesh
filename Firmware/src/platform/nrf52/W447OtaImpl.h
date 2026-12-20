@@ -7,6 +7,15 @@ static BLEService maintenance("197a4470-6e9a-471d-81ab-0f50fd268a20");
 static BLECharacteristic authorize("197a4471-6e9a-471d-81ab-0f50fd268a20");
 static uint8_t expected[12], ticket[12];
 static bool installed=false;
+#ifdef HELTEC_T114
+static BLECharacteristic directIn("197a4472-6e9a-471d-81ab-0f50fd268a20");
+static BLECharacteristic directOut("197a4473-6e9a-471d-81ab-0f50fd268a20");
+static uint8_t pendingFrame[28];
+static volatile bool pendingFrameReady=false;
+static volatile uint16_t directHandle=BLE_CONN_HANDLE_INVALID;
+static volatile uint32_t closingAt=0;
+#endif
+static volatile bool controlMode=false;
 static volatile bool open=false;
 static volatile uint32_t opened=0, requested=0;
 static volatile uint16_t approved=BLE_CONN_HANDLE_INVALID;
@@ -15,10 +24,19 @@ static bool authenticated(uint16_t h) {
     return h!=BLE_CONN_HANDLE_INVALID && sd_ble_gap_conn_sec_get(h,&s)==NRF_SUCCESS &&
         s.sec_mode.sm==1 && s.sec_mode.lv>=3 && s.encr_key_size==16;
 }
+#ifdef HELTEC_T114
+static void incoming(uint16_t h,BLECharacteristic *,uint8_t *data,uint16_t n){
+    if(n!=40 || !directActive() || closingAt || !authenticated(h) || memcmp(expected,data,12) ||
+       !directOut.notifyEnabled(h) || pendingFrameReady)return;
+    directHandle=h;
+    memcpy(pendingFrame,data+12,28);
+    __DMB();pendingFrameReady=true;
+}
+#endif
 static void control(uint16_t h,BLECharacteristic *,uint8_t *value,uint16_t n) {
     if(n!=16 || !authenticated(h) || memcmp(value,"W8!",3))return;
 #ifdef HELTEC_T114
-    if(value[3]!='T' || !otaAlive() || memcmp(value+4,expected,12))return;
+    if(controlMode || value[3]!='T' || !otaAlive() || memcmp(value+4,expected,12))return;
 #else
     if(value[3]!='X' || !w447::permitted(h) || w447::gate.pending ||
         memcmp(value+4,"XIAO-R8-DFU!",12))return;
@@ -52,9 +70,20 @@ static void otaSetup() {
     authorize.setPermission(SECMODE_NO_ACCESS,SECMODE_ENC_WITH_MITM);
     authorize.setFixedLen(16);
     authorize.setWriteCallback(control);
-    installed=authorize.begin()==NRF_SUCCESS;
+    if(authorize.begin()!=NRF_SUCCESS)return;
+#ifdef HELTEC_T114
+    directIn.setProperties(CHR_PROPS_WRITE);
+    directIn.setPermission(SECMODE_NO_ACCESS,SECMODE_ENC_WITH_MITM);
+    directIn.setFixedLen(40);directIn.setWriteCallback(incoming);
+    if(directIn.begin()!=NRF_SUCCESS)return;
+    directOut.setProperties(CHR_PROPS_NOTIFY);
+    directOut.setPermission(SECMODE_ENC_WITH_MITM,SECMODE_NO_ACCESS);
+    directOut.setMaxLen(96);
+    if(directOut.begin()!=NRF_SUCCESS)return;
+#endif
+    installed=true;
 }
-bool otaAlive() { return w447ota::open && uint32_t(millis()-opened)<300000UL; }
+bool otaAlive() { return w447ota::open && uint32_t(millis()-opened)<(controlMode?21600000UL:300000UL); }
 bool otaReady() {
     return approved!=BLE_CONN_HANDLE_INVALID && uint32_t(millis()-requested)>=400 &&
            uint32_t(millis()-requested)<4000;
@@ -63,6 +92,8 @@ void otaClose() {
     w447ota::open=false;approved=BLE_CONN_HANDLE_INVALID;
     memset(expected,0,sizeof(expected));memset(ticket,0,sizeof(ticket));
 #ifdef HELTEC_T114
+    controlMode=false;pendingFrameReady=false;closingAt=0;directHandle=BLE_CONN_HANDLE_INVALID;
+    memset(pendingFrame,0,sizeof(pendingFrame));
     if(!installed)return;
     Bluefruit.Advertising.restartOnDisconnect(false);
     Bluefruit.Advertising.stop();
@@ -74,10 +105,10 @@ bool otaTicket(uint8_t *dest) {
     if(!otaAlive())return false;
     memcpy(dest,ticket,12);return true;
 }
-bool otaOpen(const uint8_t *nonce) {
+bool otaOpen(const uint8_t *nonce,bool direct) {
 #ifdef HELTEC_T114
     uint32_t entropy;
-    if(!installed || config.bluetooth.enabled || Bluefruit.connected() ||
+    if(w447ota::open || !installed || config.bluetooth.enabled || Bluefruit.connected() ||
        !HardwareRNG::fill((uint8_t*)&entropy,sizeof(entropy)))return false;
     char pass[7];snprintf(pass,sizeof(pass),"%06lu",100000UL+(entropy%900000UL));
     if(!Bluefruit.Security.setPIN(pass))return false;
@@ -94,12 +125,28 @@ bool otaOpen(const uint8_t *nonce) {
     Bluefruit.Advertising.setFastTimeout(30);
     Bluefruit.Advertising.restartOnDisconnect(true);
     approved=BLE_CONN_HANDLE_INVALID;
-    opened=millis();w447ota::open=true;
-    if(Bluefruit.Advertising.start(300))return true;
+    controlMode=direct;opened=millis();w447ota::open=true;
+    if(Bluefruit.Advertising.start(direct?0:300))return true;
     otaClose();
 #endif
     return false;
 }
+#ifdef HELTEC_T114
+bool directActive(){return controlMode && otaAlive();}
+bool directTake(uint8_t *frame){
+    if(!directActive()||!pendingFrameReady||closingAt)return false;
+    __DMB();memcpy(frame,pendingFrame,28);pendingFrameReady=false;
+    return authenticated(directHandle);
+}
+void directReply(const uint8_t *data,unsigned len){
+    if(directActive()&&authenticated(directHandle)&&len<=96)
+        directOut.notify(directHandle,data,len);
+}
+void directEnd(){if(directActive())closingAt=millis()|1u;}
+void directTick(){
+    if(controlMode && (!otaAlive() || (closingAt && int32_t(millis()-closingAt)>=500)))otaClose();
+}
+#endif
 void otaPoll() {
     if(!otaReady())return;
     uint16_t h=approved;
@@ -125,7 +172,7 @@ void otaPoll() {
 #ifdef HELTEC_T114
     // Invalidate the app handles before the bonded peer sees a different GATT database.
     // S140 6.1.1 rejects an end handle above the last allocated attribute.
-    uint32_t changed=sd_ble_gatts_service_changed(h,1,authorize.handles().value_handle);
+    uint32_t changed=sd_ble_gatts_service_changed(h,1,directOut.handles().value_handle);
     if(changed==NRF_SUCCESS)delay(100);
     LOG_INFO("W447 GATT switch size=%u changed=%lu",n,changed);
 #endif

@@ -390,6 +390,7 @@ public final class Home extends Activity {
         useUsb(true);
     }
     void useUsb(boolean fallback){
+        if(UpdateFlow.usbRunning())return;
         if(UsbSetup.open||(Session.current!=null&&Session.current.direct()))return;
         if(pending!=null)return;
         if(fallback&&Session.current==null&&DirectLease.present(this)){
@@ -411,6 +412,7 @@ public final class Home extends Activity {
         usb.requestPermission(d,PendingIntent.getBroadcast(this,1,new Intent(PERMIT).setPackage(getPackageName()),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
     }
     void open(){
+        if(UpdateFlow.usbRunning()){pending=null;return;}
         if(UsbSetup.open||(Session.current!=null&&Session.current.direct())){pending=null;return;}
         if(pending==null)return;
         if(Session.current!=null&&!Session.current.wireless){
@@ -529,6 +531,7 @@ public final class Home extends Activity {
     private void tryOpening(){
         if(!isResumedHere||!autoOpen||pending!=null||permissionPending)return;
         autoOpen=false;
+        if(UpdateFlow.usbRunning()||UsbFlasher.attached(usb))return;
         Session s=Session.current;
         if(s==null)useUsb(true);
         else s.opened();

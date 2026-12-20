@@ -26,7 +26,13 @@ final class AppRelease {
     private boolean retryPending;
     AppRelease(Home h){this.h=h;}
 
-    static ApkAsset latest()throws Exception{
+    static final class Catalog {
+        ApkAsset apk;
+        int revision;
+        String firmware;
+    }
+    static volatile int availableFirmware;
+    static Catalog catalog()throws Exception{
         URL url=new URL("https://api.github.com/repos/"+ApkAsset.REPO+"/releases?per_page=30");
         HttpsURLConnection c=(HttpsURLConnection)url.openConnection();
         c.setInstanceFollowRedirects(false);
@@ -36,19 +42,23 @@ final class AppRelease {
         try{
             if(c.getResponseCode()!=200)throw new IOException();
             JSONArray rows=new JSONArray(new String(UpdateBundle.read(c.getInputStream(),2000000),StandardCharsets.UTF_8));
-            ApkAsset best=null;
+            Catalog found=new Catalog();
             for(int i=0;i<rows.length();i++){
                 JSONObject release=rows.getJSONObject(i);
                 if(release.optBoolean("draft",true)||release.optBoolean("prerelease",true))continue;
                 JSONArray assets=release.getJSONArray("assets");
                 for(int k=0;k<assets.length();k++){
                     JSONObject file=assets.getJSONObject(k);
-                    best=ApkAsset.choose(best,false,false,release.optString("tag_name"),
+                    int r=ReleaseDownload.firmwareRevision(false,false,release.optString("tag_name"),
+                        file.optString("state"),file.optString("name"),file.optString("browser_download_url"),file.optLong("size"));
+                    if(r>found.revision){found.revision=r;found.firmware=file.getString("browser_download_url");}
+                    found.apk=ApkAsset.choose(found.apk,false,false,release.optString("tag_name"),
                         file.optString("state"),file.optString("name"),file.optString("browser_download_url"),
                         file.optString("digest"),file.optLong("size"));
                 }
             }
-            return best;
+            availableFirmware=found.revision;
+            return found;
         }finally{c.disconnect();}
     }
     void start(){
@@ -75,7 +85,7 @@ final class AppRelease {
         if(checking)return;
         checking=true;
         new Thread(()->{
-            try{ApkAsset asset=latest();h.runOnUiThread(()->checked(asset,true));}
+            try{ApkAsset asset=catalog().apk;h.runOnUiThread(()->checked(asset,true));}
             catch(Exception e){h.runOnUiThread(()->checked(null,false));}
         },"AirTop-Release").start();
     }

@@ -1,6 +1,6 @@
 # Webasto-AirTop-2000-STC-Mesh
 
-**[Android-App 0.17 herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/android-v0.17/AirTop-Mesh-0.17.apk)** · [Updateablauf und Kompatibilität](Android/RELEASE.md)
+**[Android-App 0.18 herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r10-android-v0.18/AirTop-Mesh-0.18.apk)** · [Updateablauf und Kompatibilität](Android/RELEASE.md)
 
 Ab Version 0.17 prüft die App beim Start auf neuere stabile Releases und öffnet nach dem Download die Android-Installation. Die APK enthält keine Board-Firmware. Für die direkte T114-Verbindung und Diagnose ist die separate R10-Firmware erforderlich.
 
@@ -25,14 +25,15 @@ Fernbedienung und Telemetrie für die **Webasto Air Top 2000 STC** über Meshtas
 - Ein Tastendruck von zwei Sekunden fordert 40 Minuten bei 24 °C an. Ein erneuter langer Druck setzt die Restzeit auf 40 Minuten zurück. Die Empfangsbestätigung allein belegt keine Flamme.
 - Die Android-App unterstützt Start mit Bestätigung, Stopp, Solltemperatur, 5 bis 120 Minuten Laufzeit und Live-Messwerte. Die verfügbaren Messwerte hängen vom Heizgerät und seinem Betriebszustand ab.
 - Der T114 überwacht vor dem Fernstart den W-Bus. 17 Sekunden Ruhe sind die gewählte Reserve im Projekt. Sie schließen einen extern gestarteten Heizzyklus oder Nachlauf nicht sicher aus.
-- Die Updatefreigabe läuft über LoRa. Das Telefon überträgt die Firmware in Bluetooth-Reichweite direkt an das Zielgerät.
+- Die App kann beide Boards einzeln per USB oder Bluetooth aktualisieren. [Anleitung für Firmwareupdates](R10.md)
 
-**Firmware R9 · experimenteller Quellstand**
-Die Zuordnung der Geräte erfolgt jetzt über USB. Für alle Geräte desselben Boardtyps wird dieselbe Firmware gebaut. Die Tests im Emulator und der lokale Android-Build sind bestanden. Die neue USB-Einrichtung, die Speicherung auf den echten Boards und ein vollständiger Bluetooth-Updatevorgang mit Android stehen am Prüfstand noch aus. Es gibt noch keine freigegebenen R9-Binärdateien.
+**[Offizielles Release R10 · Android 0.18](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r10-android-v0.18) · Praxistest steht aus**
 
-## Von R8 auf R9
+Mit [T114-Bluetooth und Diagnose](R10.md) kann das Handy nach der Freigabe über den XIAO sechs Stunden direkt mit dem T114 kommunizieren. Die App bietet unter **Firmware & Updates** eine eigene Suche nach neueren stabilen APKs an. Die lokalen Builds und Emulatortests sind bestanden. Die Prüfung mit den echten Geräten und der Heizung steht aus.
 
-R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R9 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die normale Steuerung benötigt die App mindestens den R9-Sender. Erst umstellen, wenn beide Boards am Prüfstand verfügbar sind.
+## Von R8 auf R10
+
+R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R10 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die neuen Funktionen Android 0.18 und beide R10-Firmwares gemeinsam am Prüfstand einrichten.
 
 ## Einrichten über USB
 
@@ -68,14 +69,14 @@ Unter Windows mit JDK 21, Android SDK 35 und Build Tools 35.0.0 im Projektordner
 
 ### Aktualisierungen
 
-Im Menü **Firmware & Updates → Auf GitHub nach Updates suchen** ruft die App auf Wunsch [das Paket des letzten stabilen Releases](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/latest/download/w447.ota) per HTTPS ab. Ohne veröffentlichtes Paket ist eine Meldung zu fehlenden Updates zu erwarten. Die Anfrage enthält keine Gerätekennungen, Schlüssel oder Heizungswerte. Eine manuelle Dateiauswahl bleibt möglich. Die App prüft die Signatur, beide Zielmodelle und die Revision vor dem Import. Das Installieren erfordert eine eigene Bestätigung. Der Abruf aktualisiert die Firmwarepakete, die Android-App selbst wird separat installiert.
+Unter **Firmware & Updates** das signierte Paket `w447.ota` von GitHub abrufen oder eine lokale Datei importieren. Die App prüft die Signatur, beide Zielmodelle und die Paketrevision. Für die Installation auf jedem Board ist eine eigene Bestätigung erforderlich. Der Android-Download allein verändert die Boards nicht.
 
 [Werkzeuge/paket.py](Werkzeuge/paket.py) prüft und signiert die beiden Nordic-Anwendungspakete. Es benötigt Python mit `cryptography`, ein eigenes P-256-Schlüsselpaar und den zugehörigen öffentlichen Schlüssel im DER-Format (SubjectPublicKeyInfo). Den privaten PEM-Schlüssel außerhalb des Repositorys verwahren. Die Signaturprüfung erfolgt in der App. Den USB-Wiederherstellungsweg vor jedem Bluetooth-Test prüfen.
 
 ## Tests und Simulator
 
 - `./Tests/Pruefen.ps1 -Build ./build/test` prüft das Java-Protokoll. Mit `-Packages <Ordner>` werden zusätzlich lokale R10-Pakete und die Signatur geprüft.
-- `python Tests/test_controller.py` prüft den Controller auf einem emulierten Cortex-M4. `python Tests/test_pair.py` prüft die Zuordnung für beide Boards mit einer simulierten Dateischnittstelle. Erfordert `arm-none-eabi-g++`, `pyelftools` und `unicorn`.
+- `python Tests/test_controller.py` prüft den Controller auf einem emulierten Cortex-M4. `python Tests/test_pair.py` prüft die Zuordnung für beide Boards mit einer simulierten Dateischnittstelle. `python Tests/test_direct.py` prüft die Bluetooth-Freigabe mit simulierter Uhr. Erfordert `arm-none-eabi-g++`, `pyelftools` und `unicorn`.
 - [Simulator](Simulator/) enthält das ältere Windows-Heizungsmodell in C#. Der Modelltest läuft mit `--selftest`. Für serielle Simulation wäre die passende separate USB-Simulator-Firmware erforderlich. Die beiliegende T114-Firmware ist die Fahrzeugvariante.
 
 ## Herkunft

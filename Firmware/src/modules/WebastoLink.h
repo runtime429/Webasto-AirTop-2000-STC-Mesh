@@ -8,7 +8,7 @@ inline bool due(uint32_t since, uint32_t duration)
 {
     return !Throttle::isWithinTimespanMs(since, duration);
 }
-enum Command : uint8_t { None, Heat, Stop, Status, Sample, Adjust, Info, ListenOnBoot, Update };
+enum Command : uint8_t { None, Heat, Stop, Status, Sample, Adjust, Info, ListenOnBoot, Update, DirectOn, DirectOff, Hours, Errors };
 enum Phase : uint8_t { Open = 1, Challenge, Confirm, Result };
 enum Outcome : uint8_t { Pending, Accepted, Stopped, Busy, Failure, Idle, Active, Uncertain, Cooling };
 constexpr uint8_t minutes = 40, celsius = 24;
@@ -26,7 +26,8 @@ struct Frame {
                    !reserved && !outcome && !remaining && temperature==celsius && duration==minutes;
         }
         const bool legacy = version == 1 && command <= Status;
-        const bool app = version == 2 && (command <= Info || command == Update);
+        const bool app = (version == 2 && (command <= Info || command == Update || command == DirectOn || command == DirectOff)) ||
+                         (version == 4 && (command <= Info || command == DirectOff || command==Hours || command==Errors));
         const bool profile = app && (command == Heat || command == Adjust);
         return magic == 0x57 && (legacy || app) && command >= Heat && transaction &&
                (profile ? temperature>=5 && temperature<=35 && duration>=5 && duration<=120 :
@@ -68,7 +69,8 @@ struct StartupWindow {
 // R5 extends only v2 Open for authenticated reads. An R4 peer replaces
 // the request token with its challenge and continues the legacy exchange.
 inline bool readTag(const Frame &f) {
-    return f.version==2 && (f.command==Sample || f.command==Status || f.command==Info) &&
+    return (f.version==2 || f.version==4) &&
+           (f.command==Sample || f.command==Status || f.command==Info || f.command==Hours || f.command==Errors) &&
            f.token[0]=='R' && f.token[1]=='5' && f.token[2]<=1;
 }
 inline bool directRead(const Frame &f) {
@@ -98,13 +100,29 @@ static_assert(sizeof(Report)==32, "App result");
 struct OneShot {
     bool waiting=false, echo=false;
     uint32_t sent=0;
-    bool begin(uint32_t now) {
+    // Only the two read-only diagnostic indexes are selectable. No arbitrary W-Bus writes.
+    uint8_t kind=Sample, data[59]={}, length=0;
+    uint8_t op() const { return kind==Errors?0x56:0x50; }
+    uint8_t index() const { return kind==Errors?1:kind==Hours?6:5; }
+    void request(uint8_t *msg) const {
+        msg[0]=0x24;msg[1]=3;msg[2]=op();msg[3]=index();
+        msg[4]=msg[0]^msg[1]^msg[2]^msg[3];
+    }
+    bool begin(uint32_t now,uint8_t type=Sample) {
+        if(type!=Sample && type!=Hours && type!=Errors)return false;
         if (waiting) return false;
-        waiting=true; echo=false; sent=now; return true;
+        kind=type; length=0; memset(data,0,sizeof(data));waiting=true; echo=false; sent=now; return true;
     }
     bool parse(const uint8_t *b, unsigned n, Reading &out) {
         if (!waiting || due(sent,850)) return false;
-        if (n==5 && b[0]==0x24 && b[2]==0x50 && b[3]==5) echo=true;
+        if (n==5 && b[0]==0x24 && b[2]==op() && b[3]==index()) echo=true;
+        if(kind!=Sample){
+            if(!echo||n<6||n>64||b[0]!=0x42||b[2]!=(op()|128)||b[3]!=index()||n!=unsigned(b[1])+2)return false;
+            if(kind==Hours && (n!=13 || b[6]>=60 || b[9]>=60))return false;
+            if(kind==Errors && (b[4]>29 || n!=6u+2u*b[4]))return false;
+            memcpy(data,b+4,n-5);length=n-5;waiting=false;
+            return true;
+        }
         if (!echo || n!=13 || b[0]!=0x42 || b[2]!=0xd0 || b[3]!=5) return false;
         uint16_t mv=(uint16_t(b[5])<<8)|b[6];
         if (mv<6000 || mv>18000 || b[4]<10 || b[4]>135) return false;

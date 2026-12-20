@@ -426,6 +426,43 @@ extern "C" int tests(unsigned id){
         c.idle.done=false;r.tick(19998);CHECK(c.idle.coolingDown()&&!c.readIdle(now));
         r.tick(1);CHECK(!c.idle.coolingDown()&&c.readIdle(now));break;
     }
+    case 85:case 86:case 87:case 88:case 89:case 90:case 91:case 92:{
+        bool hours=id==85||id==88;
+        CHECK(c.readIdle(now,hours?Hours:Errors));
+        if(id==90){r.rx({0x34,2,0x10,0x26});CHECK(!b.writes&&!c.powered());break;}
+        r.tick(17000);r.echo();r.tick(20);r.rx(WakeFrames::INIT);r.rx(WakeFrames::PROBE);r.rx(WakeFrames::ACK);
+        r.tick(500);CHECK(b.n==5&&b.writes==2&&b.tx[2]==(hours?0x50:0x56)&&b.tx[3]==(hours?6:1));
+        r.echo();
+        uint8_t h[]={0x42,11,0xd0,6,1,0,9,2,1,55,0,12,0};
+        uint8_t f[]={0x42,8,0xd6,1,2,0x84,0,0xfe,3,0};
+        uint8_t empty[]={0x42,4,0xd6,1,0,0};
+        if(id==88)h[9]=60;
+        if(id==89)f[4]=3;
+        uint8_t *d=hours?h:id==87?empty:f;
+        unsigned n=d[1]+2;
+        for(unsigned i=0;i<n-1;i++)d[n-1]^=d[i];
+        if(id==91)d[n-1]^=1;
+        if(id!=92)r.feed(d,n);else r.tick(851);
+        CHECK(c.idle.done&&!c.active()&&!b.powerOn&&b.writes==2);
+        if(id<=87)CHECK(c.idle.sample.length==n-5&&!memcmp(c.idle.sample.data,d+4,n-5));
+        if(id>=88)CHECK(c.idle.sample.length==0);
+        break;
+    }
+    case 93:case 94:{
+        r.wake();r.heatAck();r.tick(300);
+        OneShot diag;CHECK(c.measure(diag,now,id==93?Hours:Errors));
+        CHECK(b.tx[2]==(id==93?0x50:0x56)&&b.tx[3]==(id==93?6:1));
+        r.echo();r.tick(14700);CHECK(c.state==Keep&&b.tx[2]==0x44);
+        break;
+    }
+    case 95:{
+        Frame req;req.command=Hours;req.version=2;req.transaction=5;
+        req.token[0]='R';req.token[1]='5';
+        CHECK(!req.valid());req.version=4;CHECK(directRead(req));
+        req.command=Errors;CHECK(directRead(req));req.command=Update;CHECK(!req.valid());
+        req.command=DirectOn;CHECK(!req.valid());req.version=2;CHECK(req.valid());
+        break;
+    }
     default: return -1;
     }
     return 0;

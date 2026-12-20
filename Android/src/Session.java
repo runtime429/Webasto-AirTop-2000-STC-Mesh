@@ -135,7 +135,7 @@ public final class Session extends Service {
         });
     }
     public int onStartCommand(Intent i,int flags,int id){
-        if(UsbSetup.open){stopSelf();return START_NOT_STICKY;}
+        if(UsbSetup.open||UpdateFlow.usbRunning()){stopSelf();return START_NOT_STICKY;}
         if(live){
             if(!direct()&&wireless&&i!=null&&i.hasExtra("port")){
                 UsbDevice cable=usb.getDeviceList().get(i.getStringExtra("port"));
@@ -194,7 +194,7 @@ public final class Session extends Service {
         if(!live||current!=this||usbSwitch||!recovery.expired(now()))return;
         boolean ble=wireless;
         end(transport()+" getrennt · Heizstatus unbekannt");
-        if(!ble)return;
+        if(!ble||UsbFlasher.attached(usb))return;
         if(screen!=null)screen.finishAndRemoveTask();
         else for(ActivityManager.AppTask t:getSystemService(ActivityManager.class).getAppTasks()){
             ActivityManager.RecentTaskInfo a=t.getTaskInfo();
@@ -544,7 +544,7 @@ public final class Session extends Service {
                         if(off)DirectLease.remove(this);
                         job=null;next=0;update(off?"T114 Bluetooth aus":"Bluetooth-Freigabe abgelehnt","",null);continue;
                     }
-                    if(job.command==INFO && UpdateFlow.verifying())UpdateFlow.confirm(r.firmware);
+                    if(job.command==INFO && UpdateFlow.verifying()&&!UpdateFlow.isSender())UpdateFlow.confirm(r.firmware);
                     if(job.command==SAMPLE&&Monitoring.measured(r))sampleMillis=arrived-sentAt;
                     if(r.firmware!=null)remote=r.firmware;
                     else if(job.read()&&remote.equals("–"))legacyInfo=true;

@@ -22,7 +22,26 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
     bool initialized = false, idleConfigured=false;
     Frame inbox{};
     bool queued = false;
-    void transmit(const Frame &f,const Reading *reading=nullptr) {
+    void transmit(const Frame &f,const Reading *reading=nullptr,const OneShot *diagnostic=nullptr) {
+#ifdef HELTEC_T114
+        // Version 4 is an internal route tag. It is never accepted from LoRa.
+        if(f.version==4){
+            uint8_t bytes[96]={};
+            memcpy(bytes,&f,28);bytes[1]=2;
+            unsigned n=28;
+            if(reading&&f.phase==Result){
+                memcpy(bytes+28,reading,4);n=32;
+                if(diagnostic && diagnostic->length && diagnostic->kind==f.command){
+                    n+=diagnostic->length;
+                    memcpy(bytes+32,diagnostic->data,diagnostic->length);
+                }else if(f.command==Info||(readTag(f)&&f.token[2]==1)){
+                    snprintf((char*)bytes+32,24,"R10-%s",optstr(APP_VERSION));n=56;
+                }
+            }
+            directReply(bytes,n);
+            return;
+        }
+#endif
         auto *p = allocDataPacket();
         if (!p) return;
         p->to = peer;
@@ -39,11 +58,11 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(f.command==Info || (readTag(f) && f.token[2]==1)){
                 auto tail=p->decoded.payload.bytes+sizeof(Report);
                 memset(tail,0,24);
-                snprintf((char*)tail,24,"R9-%s",optstr(APP_VERSION));
+                snprintf((char*)tail,24,"R10-%s",optstr(APP_VERSION));
                 p->decoded.payload.size+=24;
             }
         }
-        if(f.command==Update && f.phase==Result && f.outcome==Accepted) {
+        if((f.command==Update || f.command==DirectOn) && f.phase==Result && f.outcome==Accepted) {
             if(!otaTicket(p->decoded.payload.bytes+sizeof(f)))return;
             p->decoded.payload.size=sizeof(f)+12;
         }
@@ -55,7 +74,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             memcmp(p.public_key.bytes,peerKey,32) || p.decoded.payload.size!=sizeof(Frame)) return ProcessMessage::CONTINUE;
         Frame f;
         memcpy(&f,p.decoded.payload.bytes,sizeof(f));
-        if (f.valid() && (!queued || f.command==Stop || inbox.command==ListenOnBoot)) {
+        if (f.version!=4 && f.command<=DirectOff && f.valid() && (!queued || f.command==Stop || inbox.command==ListenOnBoot)) {
             inbox=f;
             queued=true;
         }
@@ -263,7 +282,10 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         void trace(const uint8_t *b, unsigned n) {
             // No UART data in logs. The sensor result goes straight to the requester.
             Reading value;
-            if (owner.query.parse(b,n,value)) owner.report(owner.readingRequest,value);
+            if (owner.query.parse(b,n,value)) {
+                owner.report(owner.readingRequest,value,&owner.query);
+                owner.query=OneShot{};
+            }
         }
         void write(const uint8_t *b, unsigned n) { Serial2.write(b,n); }
         void logState(State state) { LOG_INFO("WB state=%u",state); }
@@ -290,24 +312,25 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         latest.remaining=controller.remaining(millis());
         transmit(latest);
     }
-    void report(Frame f,Reading value={}) {
+    void report(Frame f,Reading value={},const OneShot *diag=nullptr) {
         f.phase=Result;
         f.outcome=controller.status();
         f.remaining=controller.remaining(millis());
         f.reserved=controller.reason;
         if (controller.active()) { f.temperature=controller.target; f.duration=controller.runtime; }
-        transmit(f,&value);
+        transmit(f,&value,diag);
     }
     void readRequest(const Frame &f,uint32_t now) {
-        if(f.command==Sample && !gate.valid() && digitalRead(stopPin)!=LOW && !query.waiting){
-            if(controller.readIdle(now)){idleRequest=f;return;}
-            if((!queried || due(query.sent,20000)) && controller.measure(query,now)){
+        bool diagnostic=f.command==Hours||f.command==Errors;
+        if((f.command==Sample||diagnostic) && !gate.valid() && digitalRead(stopPin)!=LOW && !query.waiting){
+            if(controller.readIdle(now,f.command)){idleRequest=f;return;}
+            if((!queried || due(query.sent,20000)) && controller.measure(query,now,f.command)){
                 readingRequest=f;
                 queried=true;
                 return;
             }
         }
-        if(f.command==Sample){
+        if(f.command==Sample||diagnostic){
             ReadError error=ReadError::Busy;
             if(digitalRead(stopPin)==LOW)error=ReadError::Interrupted;
             else if(controller.state==Sleep){
@@ -336,7 +359,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                 controller.listenOnBoot(now);
             return;
         }
-        bool readOnly=f.command==Status || f.command==Sample || f.command==Info;
+        bool readOnly=f.command==Status || f.command==Sample || f.command==Info || f.command==Hours || f.command==Errors;
         if(directRead(f)){
             if(reads.take(f))readRequest(f,now);
             return;
@@ -362,8 +385,16 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         if (f.phase!=Confirm) return;
         if (latest.matches(f)) { transmit(latest); return; }
         if (!dialog.consume(f)) return;
+        if(f.command==DirectOn || f.command==DirectOff){
+            Frame ack=f;ack.phase=Result;
+            if(f.command==DirectOn)ack.outcome=otaOpen(f.token,true)?Accepted:Busy;
+            else ack.outcome=Accepted;
+            transmit(ack);
+            if(f.command==DirectOff)directEnd();
+            return;
+        }
         if(f.command==Update) {
-            if(controller.state!=Sleep || controller.idle.busy() || controller.replyDue ||
+            if(directActive() || controller.state!=Sleep || controller.idle.busy() || controller.replyDue ||
                query.waiting || digitalRead(stopPin)==LOW || localHeld){
                 Frame denied=f;denied.phase=Result;denied.outcome=Busy;transmit(denied);return;
             }
@@ -371,7 +402,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             updateRequest=f;updateBegan=now;updating=true;offered=false;
             return;
         }
-        if (readOnly && f.version==2) {
+        if (readOnly && (f.version==2||f.version==4)) {
             readRequest(f,now);
             return;
         }
@@ -386,11 +417,18 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         latest=f;
         latest.phase=Result;
         if ((f.command==Heat || f.command==Adjust) && digitalRead(stopPin)==LOW) { answer(Busy); return; }
-        if (f.version==2 && f.command==Heat && controller.state!=Sleep) { answer(Busy); return; }
+        if ((f.version==2||f.version==4) && f.command==Heat && controller.state!=Sleep) { answer(Busy); return; }
         controller.command(static_cast<Command>(f.command),now,f.temperature,f.duration);
         if (controller.replyDue) answer(Pending);
     }
     int32_t poll(uint32_t now) {
+        directTick();
+        Frame local{};
+        if(directTake((uint8_t*)&local) && local.version==2 && (local.phase==Open||local.phase==Confirm)){
+            local.version=4;
+            if(local.valid() && ((local.command!=Hours&&local.command!=Errors)||directRead(local)))
+                receive(local,now);
+        }
         bool held=digitalRead(stopPin)==LOW;
         if (held && !localHeld) {
             gate.live=false;
@@ -410,7 +448,8 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         updatePoll(millis(),held);
         if(controller.idle.done){
             controller.idle.done=false;
-            if(idleRequest.transaction)report(idleRequest,controller.idle.value);
+            if(idleRequest.transaction)report(idleRequest,controller.idle.value,&controller.idle.sample);
+            controller.idle.sample=OneShot{};
             idleRequest=Frame{};
             controller.idle.value=Reading{};
         }
