@@ -1,0 +1,425 @@
+#include "configuration.h"
+#if defined(HELTEC_T114) || defined(SEEED_XIAO_NRF52840_KIT)
+#include "MeshService.h"
+#include "NodeDB.h"
+#include "SinglePortModule.h"
+#include "HardwareRNG.h"
+#include "main.h"
+#include "WebastoLink.h"
+#include "WebastoPair.h"
+#include "../platform/nrf52/W447Ota.h"
+#ifdef HELTEC_T114
+#include "WBusController.h"
+#include <nrf_gpio.h>
+#else
+extern void w447Tick();
+#endif
+namespace webasto {
+class WebastoModule : public SinglePortModule, private concurrency::OSThread {
+  public:
+    WebastoModule():SinglePortModule("webasto",meshtastic_PortNum_PRIVATE_APP),OSThread("Webasto") {}
+  private:
+    bool initialized = false;
+    Frame inbox{};
+    bool queued = false;
+    void transmit(const Frame &f,const Reading *reading=nullptr) {
+        auto *p = allocDataPacket();
+        if (!p) return;
+        p->to = peer;
+        p->pki_encrypted = true;
+        p->public_key.size = 32;
+        memcpy(p->public_key.bytes,peerKey,32);
+        p->want_ack = true;
+        p->priority = meshtastic_MeshPacket_Priority_RELIABLE;
+        p->decoded.payload.size = sizeof(f);
+        memcpy(p->decoded.payload.bytes,&f,sizeof(f));
+        if (reading && f.version==2 && f.phase==Result) {
+            memcpy(p->decoded.payload.bytes+sizeof(f),reading,sizeof(*reading));
+            p->decoded.payload.size=sizeof(Report);
+            if(f.command==Info || (readTag(f) && f.token[2]==1)){
+                auto tail=p->decoded.payload.bytes+sizeof(Report);
+                memset(tail,0,24);
+                snprintf((char*)tail,24,"R8-%s",optstr(APP_VERSION));
+                p->decoded.payload.size+=24;
+            }
+        }
+        if(f.command==Update && f.phase==Result && f.outcome==Accepted) {
+            if(!otaTicket(p->decoded.payload.bytes+sizeof(f)))return;
+            p->decoded.payload.size=sizeof(f)+12;
+        }
+        LOG_INFO("WB TX op=%u phase=%u result=%u remain=%us",f.command,f.phase,f.outcome,(unsigned)f.remaining);
+        service->sendToMesh(p);
+    }
+    ProcessMessage handleReceived(const meshtastic_MeshPacket &p) override {
+        if (p.to!=selfId || p.from!=peer || p.via_mqtt || !p.pki_encrypted || p.public_key.size!=32 ||
+            memcmp(p.public_key.bytes,peerKey,32) || p.decoded.payload.size!=sizeof(Frame)) return ProcessMessage::CONTINUE;
+        Frame f;
+        memcpy(&f,p.decoded.payload.bytes,sizeof(f));
+        if (f.valid() && (!queued || f.command==Stop || inbox.command==ListenOnBoot)) {
+            inbox=f;
+            queued=true;
+        }
+        return ProcessMessage::CONTINUE;
+    }
+    int32_t runOnce() override {
+        if (!initialized) {
+            if (nodeDB->getNodeNum()!=selfId || moduleConfig.serial.enabled ||
+                config.position.gps_mode!=meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
+                LOG_ERROR("WB disabled: check identity, GPS and serial config");
+                return disable();
+            }
+            init();
+            initialized=true;
+            LOG_INFO("WB v1+v2 ready peer=%x profile=24C/40min",(unsigned)peer);
+        }
+        if (queued) {
+            queued=false;
+            LOG_INFO("WB RX op=%u phase=%u result=%u remain=%us",inbox.command,inbox.phase,inbox.outcome,(unsigned)inbox.remaining);
+            receive(inbox,millis());
+        }
+        return poll(millis());
+    }
+
+#ifndef HELTEC_T114
+    StartupNotice startup{};
+    Button button{};
+    Frame outgoing{};
+    uint32_t opened=0, sent=0, ledAt=0, ledDuration=0;
+    bool waiting=false, retry=false, blinking=false, pending=false, deferConfirm=false;
+    uint8_t led=0;
+    void rgb(uint8_t mask) {
+        digitalWrite(11, (mask&1)?LOW:HIGH);
+        digitalWrite(13, (mask&2)?LOW:HIGH);
+        digitalWrite(12, (mask&4)?LOW:HIGH);
+    }
+    void show(uint8_t color, uint32_t duration, bool blink=false) {
+        ledAt=millis();
+        ledDuration=duration;
+        blinking=blink;
+        led=color;
+        rgb(color);
+    }
+    void init() {
+        pinMode(6,INPUT_PULLUP);
+        startup.initializedAt=millis();
+        for (int i=11;i<=13;++i) { digitalWrite(i,HIGH); pinMode(i,OUTPUT); }
+        rgb(0);
+    }
+    void begin(Command cmd,uint32_t now) {
+        if (waiting && cmd==Status) return;
+        Frame f;
+        f.command=cmd;
+        if (!HardwareRNG::fill((uint8_t*)&f.transaction,4) || !f.transaction) { show(1,1800); return; }
+        outgoing=f;
+        waiting=true;
+        retry=pending=deferConfirm=false;
+        opened=sent=now;
+        show(0,0);
+        transmit(outgoing);
+    }
+    void receive(const Frame &f,uint32_t now) {
+        if (!waiting || outgoing.transaction!=f.transaction || outgoing.command!=f.command) return;
+        if (f.phase==Challenge && outgoing.phase==Open && !due(opened,18000)) {
+            outgoing=f;
+            outgoing.phase=Confirm;
+            sent=now;
+            retry=false;
+            show(4,500);
+            deferConfirm=true; // Leave the radio free to finish the routing ACK.
+        } else if (f.phase==Result && outgoing.phase==Confirm && f.matches(outgoing)) {
+            if (f.outcome==Pending) { pending=true; return; }
+            waiting=false;
+            switch(f.outcome) {
+            case Active: case Accepted: show(2,2000); break;
+            case Stopped: show(2,800,true); break;
+            case Idle: show(4,1200,true); break;
+            case Busy: case Cooling: show(3,1800); break;
+            default: show(1,2500); break;
+            }
+        }
+    }
+    int32_t poll(uint32_t now) {
+        w447Tick();
+        if(!waiting && digitalRead(6)!=LOW)otaPoll();
+        auto cmd=button.poll(digitalRead(6)==LOW,now);
+        if (cmd!=None) begin(cmd,now);
+        if(!startup.sent && due(startup.initializedAt,1000)){
+            Frame notice{};
+            uint32_t nonce=0;
+            if(waiting || due(startup.initializedAt,5000))startup.sent=true;
+            else if(HardwareRNG::fill((uint8_t*)&nonce,sizeof(nonce)) && startup.make(now,nonce,notice)){
+                transmit(notice);
+                LOG_INFO("WB R6 startup notice");
+            }
+        }
+        if (waiting && deferConfirm) {
+            if (due(sent,2000)) {
+                deferConfirm=false;
+                sent=now;
+                transmit(outgoing);
+            }
+        } else if (waiting) {
+            if (due(sent,outgoing.phase==Open?18000:45000)) {
+                waiting=false;
+                show(1,2400,true);
+                LOG_WARN("WB no final confirmation");
+            } else if (!retry && !pending && due(sent,8500)) {
+                retry=true;
+                transmit(outgoing);
+            } else if (pending && retry==false && due(sent,32000)) {
+                retry=true;
+                transmit(outgoing);
+            }
+        }
+        if (led) {
+            if (due(ledAt,ledDuration)) { led=0; rgb(0); }
+            else rgb(blinking && ((uint32_t(millis()-ledAt)/200)%2) ? 0:led);
+        }
+        return 20;
+    }
+#else
+    static constexpr int txPin=28, rxPin=30, enablePin=29, stopPin=31;
+    Gate gate{}, reader{};
+    ReadWindow reads{};
+    StartupWindow startups{};
+    OneShot query{};
+    Frame readingRequest{},idleRequest{};
+    bool queried=false;
+    Frame latest{}, updateRequest{};
+    uint32_t updateBegan=0;
+    bool updating=false,offered=false;
+    void finishUpdate(bool error) {
+        otaClose();
+        if(updating)controller.cancelWatch();
+        if(error && !offered){
+            updateRequest.phase=Result;
+            updateRequest.outcome=Busy;
+            transmit(updateRequest);
+        }
+        updating=offered=false;
+        updateRequest=Frame{};
+    }
+    void updatePoll(uint32_t now,bool held) {
+        if(!updating)return;
+        if(held || !controller.watch.listening || controller.state!=Sleep ||
+           !port.lineClear() || int32_t(controller.watch.quietSince-updateBegan)>0 ||
+           due(updateBegan,317500)){
+            finishUpdate(true);return;
+        }
+        if(!offered && controller.watch.credit(now)==busSilenceMs) {
+            if(!otaOpen(updateRequest.token)){finishUpdate(true);return;}
+            offered=true;
+            updateRequest.phase=Result;
+            updateRequest.outcome=Accepted;
+            transmit(updateRequest);
+        }
+        if(offered){
+            if(!otaAlive()){finishUpdate(false);return;}
+            if(otaReady() && port.lineClear()){
+                controller.cancelWatch();
+                otaPoll();
+                finishUpdate(false);
+            }
+        }
+    }
+    bool localHeld=false;
+    uint32_t resetAt=0;
+    struct Port {
+        WebastoModule &owner;
+        void settle() { delayMicroseconds(100); }
+        void enable(bool on) { digitalWrite(enablePin,on?HIGH:LOW); }
+        void recessive() {
+            digitalWrite(txPin,HIGH);
+            pinMode(txPin,OUTPUT);
+        }
+        void releaseTx() {
+            if (Serial2) Serial2.end();
+            // Avoid feeding the NCV7329's internal TXD pull-down while EN is low.
+            nrf_gpio_cfg_default(txPin);
+            pinMode(rxPin,INPUT_PULLUP);
+        }
+        void power(bool on) {
+            if (on) {
+                recessive();
+                Serial2.setPins(rxPin,txPin);
+                Serial2.begin(2400,SERIAL_8E1);
+                enable(true);
+            } else {
+                linSleep(*this,false);
+            }
+        }
+        bool lineClear() { return digitalRead(rxPin)==HIGH && Serial2.available()==0; }
+        void trace(const uint8_t *b, unsigned n) {
+            // No UART data in logs. The sensor result goes straight to the requester.
+            Reading value;
+            if (owner.query.parse(b,n,value)) owner.report(owner.readingRequest,value);
+        }
+        void write(const uint8_t *b, unsigned n) { Serial2.write(b,n); }
+        void logState(State state) { LOG_INFO("WB state=%u",state); }
+        void result(Outcome r) { owner.answer(r); }
+    } port{*this};
+    Controller<Port> controller{port};
+    void init() {
+        digitalWrite(enablePin,LOW);
+        pinMode(enablePin,OUTPUT);
+        pinMode(stopPin,INPUT_PULLUP);
+        port.power(false);
+        // The T114 V2's switched supply feeds the NeoPixels and GNSS header.
+        if (!moduleConfig.ambient_lighting.led_state) {
+            nrf_gpio_cfg_default(NEOPIXEL_DATA);
+            nrf_gpio_cfg_default(PIN_GPS_STANDBY);
+            digitalWrite(VEXT_ENABLE,!VEXT_ON_VALUE);
+        }
+        LOG_INFO("WB idle v2 Vext=%u RXboost=%u",moduleConfig.ambient_lighting.led_state,
+                 config.lora.sx126x_rx_boosted_gain);
+    }
+    void answer(Outcome r) {
+        latest.phase=Result;
+        latest.outcome=r;
+        latest.remaining=controller.remaining(millis());
+        transmit(latest);
+    }
+    void report(Frame f,Reading value={}) {
+        f.phase=Result;
+        f.outcome=controller.status();
+        f.remaining=controller.remaining(millis());
+        f.reserved=controller.reason;
+        if (controller.active()) { f.temperature=controller.target; f.duration=controller.runtime; }
+        transmit(f,&value);
+    }
+    void readRequest(const Frame &f,uint32_t now) {
+        if(f.command==Sample && !gate.valid() && digitalRead(stopPin)!=LOW && !query.waiting){
+            if(controller.readIdle(now)){idleRequest=f;return;}
+            if((!queried || due(query.sent,20000)) && controller.measure(query,now)){
+                readingRequest=f;
+                queried=true;
+                return;
+            }
+        }
+        if(f.command==Sample){
+            ReadError error=ReadError::Busy;
+            if(digitalRead(stopPin)==LOW)error=ReadError::Interrupted;
+            else if(controller.state==Sleep){
+                if(controller.idle.coolingDown())error=ReadError::Cooldown;
+                else if(controller.watch.listening&&!port.lineClear())error=ReadError::LineLow;
+            }
+            report(f,missing(error));
+        }else report(f);
+    }
+    void receive(const Frame &f,uint32_t now) {
+        if(updating){
+            if(f.command==Stop){
+                finishUpdate(true);
+            }else{
+                if(f.command==Update && f.phase==Confirm && updateRequest.matches(f)){
+                    if(offered)transmit(updateRequest);
+                }else if(directRead(f)){
+                    Frame denied=f;denied.phase=Result;denied.outcome=Busy;
+                    Reading blank{};transmit(denied,&blank);
+                }
+                return;
+            }
+        }
+        if(f.command==ListenOnBoot){
+            if(startups.take(f) && !gate.valid() && !query.waiting && digitalRead(stopPin)!=LOW)
+                controller.listenOnBoot(now);
+            return;
+        }
+        bool readOnly=f.command==Status || f.command==Sample || f.command==Info;
+        if(directRead(f)){
+            if(reads.take(f))readRequest(f,now);
+            return;
+        }
+        Gate &dialog=readOnly ? reader : gate;
+        if (f.phase==Open) {
+            if (dialog.valid() && dialog.pending.transaction==f.transaction && dialog.pending.command==f.command &&
+                dialog.pending.version==f.version && dialog.pending.temperature==f.temperature && dialog.pending.duration==f.duration) {
+                transmit(dialog.pending);
+                return;
+            }
+            if (dialog.valid() && dialog.pending.command==Stop && f.command!=Stop) return;
+            dialog.live=false;
+            dialog.pending=f;
+            dialog.pending.phase=Challenge;
+            if (!HardwareRNG::fill(dialog.pending.token,sizeof(dialog.pending.token))) return;
+            if(readTag(dialog.pending))dialog.pending.token[0]^=0x80;
+            dialog.issued=now;
+            dialog.live=true;
+            transmit(dialog.pending);
+            return;
+        }
+        if (f.phase!=Confirm) return;
+        if (latest.matches(f)) { transmit(latest); return; }
+        if (!dialog.consume(f)) return;
+        if(f.command==Update) {
+            if(controller.state!=Sleep || controller.idle.busy() || controller.replyDue ||
+               query.waiting || digitalRead(stopPin)==LOW || localHeld){
+                Frame denied=f;denied.phase=Result;denied.outcome=Busy;transmit(denied);return;
+            }
+            controller.listenOnBoot(now);
+            updateRequest=f;updateBegan=now;updating=true;offered=false;
+            return;
+        }
+        if (readOnly && f.version==2) {
+            readRequest(f,now);
+            return;
+        }
+        if (f.command==Status || (controller.replyDue && f.command!=Stop)) {
+            Frame report=f;
+            report.phase=Result;
+            report.outcome=f.command==Status?controller.status():Busy;
+            report.remaining=controller.remaining(now);
+            transmit(report);
+            return;
+        }
+        latest=f;
+        latest.phase=Result;
+        if ((f.command==Heat || f.command==Adjust) && digitalRead(stopPin)==LOW) { answer(Busy); return; }
+        if (f.version==2 && f.command==Heat && controller.state!=Sleep) { answer(Busy); return; }
+        controller.command(static_cast<Command>(f.command),now,f.temperature,f.duration);
+        if (controller.replyDue) answer(Pending);
+    }
+    int32_t poll(uint32_t now) {
+        bool held=digitalRead(stopPin)==LOW;
+        if (held && !localHeld) {
+            gate.live=false;
+            reader.live=false;
+            if (controller.state==Sleep) {
+                controller.sniff(now);
+            }
+        }
+        localHeld=held;
+        if (controller.powered()) {
+            for (unsigned i=0; i<128 && controller.powered() && Serial2.available(); ++i) {
+                int b=Serial2.read();
+                if (b>=0) controller.feed(uint8_t(b),millis());
+            }
+        }
+        controller.tick(millis(),held);
+        updatePoll(millis(),held);
+        if(controller.idle.done){
+            controller.idle.done=false;
+            if(idleRequest.transaction)report(idleRequest,controller.idle.value);
+            idleRequest=Frame{};
+            controller.idle.value=Reading{};
+        }
+        if (query.waiting && (controller.state!=Running || due(query.sent,850))) {
+            query.waiting=false;
+            report(readingRequest,missing(controller.state!=Running?ReadError::Interrupted:
+                                          query.echo?ReadError::NoSensor:ReadError::NoSensorEcho));
+        }
+        if (!controller.powered()) {
+            // LIN activity can latch standby. Pulse EN with TX recessive to re-enter sleep.
+            if (digitalRead(rxPin)==LOW && due(resetAt,5000)) {
+                linSleep(port,true);
+                resetAt=now;
+            }
+            return 100;
+        }
+        return 15;
+    }
+#endif
+};
+} // namespace webasto
+void setupWebasto() { new webasto::WebastoModule(); }
+#endif

@@ -1,0 +1,413 @@
+#pragma once
+#include "WebastoLink.h"
+
+namespace webasto {
+// NCV7329 tENABLE and tDISABLE are each at most 55 us.
+template<class Pins> void linSleep(Pins &pins, bool fromStandby) {
+    if (fromStandby) {
+        pins.recessive();
+        pins.enable(true);
+        pins.settle();
+    }
+    pins.enable(false);
+    pins.settle();
+    pins.releaseTx();
+}
+
+struct Parser {
+    uint8_t bytes[64] = {};
+    uint8_t count = 0;
+    template<class Receive> void push(uint8_t b, Receive receive) {
+        bytes[count++] = b;
+        while (count) {
+            uint8_t a = bytes[0];
+            bool known = a == 0x24 || a == 0x42 || a == 0x34 || a == 0x43 || a == 0x33;
+            if (known && count < 2) return;
+            if (known && bytes[1] >= 2 && bytes[1] <= sizeof(bytes)-2) {
+                unsigned n = bytes[1] + 2;
+                if (count < n) return;
+                uint8_t sum = 0;
+                for (unsigned i=0; i<n; ++i) sum ^= bytes[i];
+                if (!sum) {
+                    receive(bytes,n);
+                    count -= n;
+                    memmove(bytes,bytes+n,count);
+                    continue;
+                }
+            }
+            --count;
+            memmove(bytes,bytes+1,count);
+        }
+    }
+};
+
+enum State : uint8_t { Sleep, Listen, Quiet, Wake, Ready, Starting, Running, Refresh, Keep, Stopping, Lockout, Fault };
+
+constexpr uint32_t busSilenceMs=17000UL;
+constexpr uint32_t startupListenMs=20UL*60UL*1000UL;
+struct BusWatch {
+    uint32_t opened=0,quietSince=0;
+    bool listening=false,resume=false;
+    bool expired(uint32_t now) const {return uint32_t(now-opened)>=startupListenMs;}
+    uint32_t credit(uint32_t now) const {
+        if(!listening || expired(now))return 0;
+        uint32_t span=now-quietSince;
+        return span<busSilenceMs?span:busSilenceMs;
+    }
+    void clear(){listening=resume=false;}
+};
+
+// Shared, checksum-inclusive frames for wake-up. Never relax the start gate for a read.
+namespace WakeFrames {
+constexpr uint8_t WAKE[] = {0x24,4,0x50,0x30,0x3a,0x7a};
+constexpr uint8_t INIT[] = {0x33,5,0xd0,0x3a,3,0xf5,0x2a};
+constexpr uint8_t PROBE[] = {0x34,4,0x50,0x30,0x3a,0x6a};
+constexpr uint8_t ACK[] = {0x43,4,0x7f,0x50,0x11,0x79};
+template<unsigned N> inline bool is(const uint8_t *p, unsigned n, const uint8_t (&expected)[N]) {
+    return n == N && !memcmp(p, expected, N);
+}
+}
+
+// A missing reading uses the otherwise invalid flame byte. R6 apps still see 0 mV.
+enum class ReadError : uint8_t {
+    Busy=0x81, Cooldown, Traffic, LineLow, NoEcho, NoInit, NoProbe, NoAck,
+    Sequence, NoSensorEcho, NoSensor, BadSensor, Interrupted, Partial
+};
+inline Reading missing(ReadError error) { return {255,static_cast<uint8_t>(error),0}; }
+
+// The read-only path can only send wake-up and one sensor request.
+template<class IO> struct IdleProbe {
+    enum Stage : uint8_t { Off, Silence, Echo, Init, Probe, Ack, Settle, Sensor };
+    Stage stage=Off;
+    IO &io;
+    OneShot sample{};
+    Reading value{};
+    Parser parser{};
+    bool done=false, limited=false;
+    uint32_t began=0,last=0,ended=0;
+    explicit IdleProbe(IO &port):io(port){}
+    bool busy() const { return stage!=Off; }
+    bool coolingDown() const { return limited && !due(ended,20000); }
+    bool begin(uint32_t now,bool powered=false,uint32_t observed=0){
+        if(busy()||done||coolingDown())return false;
+        value=Reading{};sample=OneShot{};parser.count=0;
+        began=now-(powered&&observed<=busSilenceMs?observed:0);last=now;
+        stage=Silence;if(!powered)io.power(true);return true;
+    }
+    void finish(uint32_t now,bool release=true,ReadError error=ReadError::Interrupted){
+        if(!busy())return;
+        if(!value.millivolts)value=missing(error);
+        if(release)io.power(false);
+        stage=Off;ended=now;limited=true;done=true;
+    }
+    void fail(uint32_t now,ReadError error){finish(now,true,error);}
+    ReadError timeout() const {
+        if(parser.count)return ReadError::Partial;
+        switch(stage){
+        case Echo:return ReadError::NoEcho;
+        case Init:return ReadError::NoInit;
+        case Probe:return ReadError::NoProbe;
+        case Ack:return ReadError::NoAck;
+        case Sensor:return sample.echo?ReadError::NoSensor:ReadError::NoSensorEcho;
+        default:return ReadError::Traffic;
+        }
+    }
+    bool expired() const {
+        return due(began,25000) || (stage==Sensor ? due(sample.sent,850) : due(began,24000));
+    }
+    void feed(uint8_t b,uint32_t now){
+        if(!busy())return;
+        if(stage==Silence||stage==Settle){fail(now,ReadError::Traffic);return;}
+        if(expired()||(parser.count&&due(last,150))){fail(now,timeout());return;}
+        last=now;
+        if(stage==Init&&!parser.count&&!b)return; // wake break
+        if(stage==Sensor){
+            const uint8_t request[]={0x24,3,0x50,5,0x72};
+            const uint8_t response[]={0x42,11,0xd0,5};
+            unsigned i=parser.count;
+            if(!sample.echo && (i>=5||b!=request[i])){fail(now,ReadError::NoSensorEcho);return;}
+            if(sample.echo && i<4 && b!=response[i]){fail(now,ReadError::BadSensor);return;}
+            parser.push(b,[&](const uint8_t *p,unsigned n){
+                if(sample.parse(p,n,value))finish(now);
+                else if(n!=5)fail(now,ReadError::BadSensor);
+            });
+            if(busy()&&i==12)fail(now,ReadError::BadSensor);
+            return;
+        }
+        // The W447 can repeat INIT before MultiControl sends PROBE. The original deadline stays fixed.
+        using namespace WakeFrames;
+        const bool repeat=stage==Probe && (parser.count?parser.bytes[0]:b)==INIT[0];
+        const uint8_t *expected=stage==Echo?WAKE:stage==Init||repeat?INIT:stage==Probe?PROBE:ACK;
+        if(b!=expected[parser.count]){fail(now,ReadError::Sequence);return;}
+        parser.bytes[parser.count++]=b;
+        if(parser.count==expected[1]+2){
+            parser.count=0;
+            if(!repeat)stage=static_cast<Stage>(stage+1);
+        }
+    }
+    void tick(uint32_t now,bool stop){
+        if(!busy())return;
+        if(stop){fail(now,ReadError::Interrupted);return;}
+        if(expired()||(parser.count&&due(last,150))){fail(now,timeout());return;}
+        if(stage==Silence&&due(began,busSilenceMs)){
+            if(!io.lineClear()){fail(now,ReadError::LineLow);return;}
+            stage=Echo;io.write(WakeFrames::WAKE,sizeof(WakeFrames::WAKE));
+        }else if(stage==Settle&&due(last,500)){
+            if(!io.lineClear()||!sample.begin(now)){fail(now,ReadError::LineLow);return;}
+            const uint8_t msg[]={0x24,3,0x50,5,0x72};
+            stage=Sensor;io.write(msg,sizeof(msg));
+        }
+    }
+};
+template<class IO> struct Controller {
+    IO &io;
+    IdleProbe<IO> idle{io};
+    BusWatch watch{};
+    Parser parser{};
+    State state = Sleep;
+    uint32_t entered = 0, lastRx = 0, startTime = 0, lastKeep = 0, lastTx = 0, began = 0;
+    uint8_t attempts = 0;
+    bool echo = false, init = false, probe = false, faultStop = false;
+    bool replyDue = false;
+    Command request = None;
+    uint8_t target=celsius, runtime=minutes, nextTarget=celsius, nextMinutes=minutes;
+    EndReason reason=NoReason;
+    uint32_t limit() const { return runtime*60000UL; }
+
+    explicit Controller(IO &port):io(port){}
+    bool owns() const { return state >= Starting && state <= Stopping; }
+    bool powered() const { return watch.listening || idle.busy() || (state >= Listen && state <= Stopping); }
+    void listenOnBoot(uint32_t now){
+        if(state!=Sleep || powered() || replyDue || idle.done || watch.resume)return;
+        io.power(true);
+        watch.opened=watch.quietSince=now;
+        watch.listening=true;
+    }
+    void cancelWatch(){
+        if(watch.listening)io.power(false);
+        watch.clear();
+    }
+    bool readIdle(uint32_t now){
+        if(state!=Sleep||replyDue)return false;
+        if(watch.listening && watch.expired(now))cancelWatch();
+        if(watch.listening&&!io.lineClear()){watch.quietSince=now;return false;}
+        if(!idle.begin(now,watch.listening,watch.credit(now)))return false;
+        watch.resume=watch.listening;watch.listening=false;
+        return true;
+    }
+    bool active() const { return state == Running || state == Keep || state == Refresh; }
+    uint32_t remaining(uint32_t now) const {
+        return active() && !due(startTime,limit()) ? (limit() - uint32_t(now - startTime) + 999)/1000 : 0;
+    }
+    Outcome status() const {
+        if (state == Sleep) return Idle;
+        if (state == Fault) return Uncertain;
+        if (state == Lockout) return Cooling;
+        if (active()) return Active;
+        return Busy;
+    }
+    void change(State next, uint32_t now) {
+        state = next;
+        entered = now;
+        io.logState(next);
+    }
+    void finish(Outcome result) {
+        if (replyDue) io.result(result);
+        replyDue = false;
+        request = None;
+    }
+    void off(State next, Outcome outcome, uint32_t now) {
+        if (next==Fault || (next==Lockout && outcome==Failure)) reason=BusFault;
+        if (next==Sleep && outcome==Failure) reason=StartFailed;
+        if (outcome==Stopped && reason==NoReason) reason=StopConfirmed;
+        io.power(false);
+        change(next,now);
+        finish(outcome);
+    }
+    void enable(State next, uint32_t now) {
+        parser.count = 0;
+        io.power(true);
+        lastRx = began = now;
+        init = probe = false;
+        change(next,now);
+    }
+    void sniff(uint32_t now) {
+        if (state == Sleep && !idle.busy() && !watch.listening && !watch.resume) enable(Listen,now);
+    }
+    void send(State next, uint32_t now) {
+        uint8_t b[7] = {0x24};
+        switch(next) {
+        case Wake: b[1]=4; b[2]=0x50; b[3]=0x30; b[4]=0x3a; break;
+        case Starting: case Refresh:
+            b[1]=5; b[2]=0x2a; b[3]=0x21; b[4]=nextMinutes; b[5]=nextTarget+50; break;
+        case Keep: b[1]=4; b[2]=0x44; b[3]=0x2a; b[4]=0; break;
+        case Stopping: b[1]=2; b[2]=0x10; ++attempts; break;
+        default: return;
+        }
+        unsigned n = b[1]+2;
+        for (unsigned i=0;i<n-1;++i) b[n-1] ^= b[i];
+        echo = false;
+        parser.count = 0;
+        change(next,now);
+        lastTx = now;
+        if (next == Keep) lastKeep = now;
+        io.write(b,n);
+    }
+    void stop(uint32_t now, bool failed) {
+        if (state == Stopping) return;
+        if (!owns()) {
+            if (powered()) off(Sleep,Idle,now);
+            else finish(status());
+            return;
+        }
+        attempts = 0;
+        faultStop = failed;
+        change(Stopping,now);
+    }
+    void command(Command cmd, uint32_t now, uint8_t temp=celsius, uint8_t mins=minutes) {
+        if(cmd==Stop){cancelWatch();idle.finish(now);}
+        request = cmd;
+        replyDue = true;
+        if (cmd == Stop) { stop(now,false); return; }
+        if (cmd==Adjust) {
+            if (state!=Running && state!=Keep) { finish(Busy); return; }
+            request=cmd=Heat;
+        }
+        if (cmd != Heat) { finish(status()); return; }
+        if (temp<5 || temp>35 || mins<5 || mins>120) { finish(Failure); return; }
+        nextTarget=temp; nextMinutes=mins;
+        if (state == Sleep) {
+            reason=NoReason;
+            if(watch.listening && watch.expired(now))cancelWatch();
+            // Transfer an uninterrupted observation only. The receiver stays on.
+            if(watch.resume && !watch.expired(now) && idle.stage==IdleProbe<IO>::Silence){
+                watch.quietSince=idle.began;
+                idle.finish(now,false);
+                watch.listening=true;
+            }
+            if(watch.listening){
+                if(!io.lineClear()){
+                    watch.quietSince=now;watch.resume=false;finish(Busy);return;
+                }
+                uint32_t observed=watch.credit(now);
+                watch.clear();parser.count=0;init=probe=echo=false;
+                lastRx=now;began=now-observed;
+                change(Quiet,began);
+            }else{
+                watch.clear();idle.finish(now);enable(Quiet,now);
+            }
+            return;
+        }
+        if (state == Running || state == Keep) return;
+        finish(state == Fault ? Uncertain : Busy);
+    }
+    void frame(const uint8_t *b, unsigned n, uint32_t now) {
+        io.trace(b,n);
+        if (!powered() || state==Listen) return;
+        uint8_t a=b[0], op=b[2];
+        if (state == Quiet) { off(Sleep,Busy,now); return; }
+        if (a == 0x34 && (op==0x2a || op==0x44 || op==0x10)) {
+            reason=TakenOver;
+            // Another controller took over. Do not send STOP into its session.
+            off(owns()?Lockout:Sleep, Busy, now);
+            return;
+        }
+        if (state==Wake || state==Ready) {
+            if (WakeFrames::is(b,n,WakeFrames::WAKE)) echo=true;
+            if (!echo) return;
+            if (WakeFrames::is(b,n,WakeFrames::INIT)) init=true;
+            if (init && WakeFrames::is(b,n,WakeFrames::PROBE)) probe=true;
+            if (probe && WakeFrames::is(b,n,WakeFrames::ACK)) change(Ready,now);
+            return;
+        }
+        if (state==Starting || state==Refresh) {
+            if (n!=7 || b[3]!=0x21 || b[4]!=nextMinutes || b[5]!=nextTarget+50) return;
+            if (a==0x24 && op==0x2a) echo=true;
+            if (echo && a==0x42 && op==0xaa) {
+                target=nextTarget; runtime=nextMinutes;
+                lastKeep = startTime = lastTx;
+                change(Running,now);
+                finish(Accepted);
+            }
+        } else if (state==Keep) {
+            if (a==0x24 && n==6 && op==0x44 && b[3]==0x2a && b[4]==0) echo=true;
+            if (echo && a==0x42 && n==5 && op==0xc4 && b[3]==0) change(Running,now);
+        } else if (state==Stopping && attempts) {
+            if (a==0x24 && op==0x10 && n==4) echo=true;
+            if (echo && a==0x42 && op==0x90 && n==4) off(Lockout,faultStop?Failure:Stopped,now);
+        }
+    }
+    void feed(uint8_t b, uint32_t now) {
+        if(watch.listening){watch.quietSince=now;return;}
+        if(idle.busy()){idle.feed(b,now);return;}
+        if (!powered()) return;
+        if (due(lastRx,150)) parser.count=0;
+        lastRx=now;
+        if (state==Quiet) { off(Sleep,Busy,now); return; }
+        parser.push(b,[&](const uint8_t *p, unsigned n) { frame(p,n,now); });
+    }
+
+    void tick(uint32_t now, bool localStop) {
+        if(watch.listening){
+            if(localStop||watch.expired(now))cancelWatch();
+            else if(!io.lineClear())watch.quietSince=now;
+            return;
+        }
+        if(idle.busy())idle.tick(now,localStop);
+        if(watch.resume && (localStop||watch.expired(now)))watch.resume=false;
+        if(idle.busy())return;
+        if(watch.resume){
+            watch.resume=false;
+            if(state==Sleep && !localStop){
+                io.power(true);watch.listening=true;watch.quietSince=now;
+            }
+            return;
+        }
+        if (localStop && state!=Listen && powered() && state!=Stopping) {
+            stop(now,request==Heat);
+        }
+        if (active() && due(startTime,limit())) { reason=TimedOut; stop(now,request==Heat); }
+        switch(state) {
+        case Sleep: case Fault: break;
+        case Listen: if (due(entered,60000)) off(Sleep,Idle,now); break;
+        case Quiet:
+            if (due(entered,busSilenceMs)) {
+                if (io.lineClear()) send(Wake,now);
+                else off(Sleep,Busy,now);
+            }
+            break;
+        case Wake: case Ready:
+            if (due(began,24000)) off(Sleep,Failure,now);
+            else if (state==Ready && due(lastRx,500) && io.lineClear()) send(Starting,now);
+            break;
+        case Starting: case Keep: case Refresh:
+            if (due(entered,1600)) stop(now,true);
+            break;
+        case Running:
+            if (due(lastKeep,17500)) stop(now,true);
+            else if (due(lastRx,120) && io.lineClear()) {
+                if (request==Heat) send(Refresh,now);
+                else if (due(lastKeep,15000)) send(Keep,now);
+            }
+            break;
+        case Stopping:
+            if (due(entered,2000) && (!io.lineClear() || !due(lastRx,80))) off(Fault,Uncertain,now);
+            else if ((!attempts || due(entered,1400)) && due(lastTx,100) && due(lastRx,80) && io.lineClear()) {
+                if (attempts>=3) off(Fault,Uncertain,now);
+                else send(Stopping,now);
+            }
+            break;
+        case Lockout: if (due(entered,300000)) { reason=NoReason; change(Sleep,now); } break;
+        }
+    }
+    bool measure(OneShot &q,uint32_t now) {
+        if (state!=Running || replyDue || !due(lastRx,150) || due(lastKeep,12000) ||
+            remaining(now)<=3 || !io.lineClear() || !q.begin(now)) return false;
+        const uint8_t msg[]={0x24,3,0x50,5,0x72};
+        lastTx=now;
+        parser.count=0;
+        io.write(msg,sizeof(msg));
+        return true;
+    }
+};
+} // namespace webasto

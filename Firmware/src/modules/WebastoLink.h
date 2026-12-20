@@ -1,0 +1,162 @@
+#pragma once
+#include <stdint.h>
+#include <string.h>
+#include "Throttle.h"
+
+namespace webasto {
+inline bool due(uint32_t since, uint32_t duration)
+{
+    return !Throttle::isWithinTimespanMs(since, duration);
+}
+enum Command : uint8_t { None, Heat, Stop, Status, Sample, Adjust, Info, ListenOnBoot, Update };
+enum Phase : uint8_t { Open = 1, Challenge, Confirm, Result };
+enum Outcome : uint8_t { Pending, Accepted, Stopped, Busy, Failure, Idle, Active, Uncertain, Cooling };
+constexpr uint8_t minutes = 40, celsius = 24;
+constexpr uint32_t durationMs = minutes * 60000UL;
+struct Frame {
+    uint8_t magic = 0x57, version = 1, phase = Open, command = None;
+    uint32_t transaction = 0;
+    uint8_t token[12] = {};
+    uint8_t outcome = Pending, temperature = celsius, duration = minutes, reserved = 0;
+    uint32_t remaining = 0;
+    bool valid() const {
+        if(version==3){
+            for(uint8_t b:token)if(b)return false;
+            return magic==0x57 && command==ListenOnBoot && phase==Open && transaction &&
+                   !reserved && !outcome && !remaining && temperature==celsius && duration==minutes;
+        }
+        const bool legacy = version == 1 && command <= Status;
+        const bool app = version == 2 && (command <= Info || command == Update);
+        const bool profile = app && (command == Heat || command == Adjust);
+        return magic == 0x57 && (legacy || app) && command >= Heat && transaction &&
+               (profile ? temperature>=5 && temperature<=35 && duration>=5 && duration<=120 :
+                          temperature==celsius && duration==minutes) &&
+               !reserved && phase >= Open && phase <= Result &&
+               outcome <= Cooling && (phase == Result || (!outcome && !remaining));
+    }
+    bool matches(const Frame &other) const {
+        return version==other.version && temperature==other.temperature && duration==other.duration &&
+               command == other.command && transaction == other.transaction && !memcmp(token, other.token, sizeof(token));
+    }
+};
+static_assert(sizeof(Frame) == 28, "Wire format v1");
+
+// A one-way, PKI-only power-up notice. Meshtastic handles transport ACKs.
+// It must never enter the control handshake or advance an existing request.
+struct StartupNotice {
+    bool sent=false;
+    uint32_t initializedAt=0;
+    bool make(uint32_t now,uint32_t nonce,Frame &f){
+        if(sent || !nonce || uint32_t(now-initializedAt)<1000)return false;
+        f=Frame{};f.version=3;f.command=ListenOnBoot;f.transaction=nonce;
+        sent=true;
+        return true;
+    }
+};
+struct StartupWindow {
+    uint32_t seen[16]={};
+    uint8_t cursor=0;
+    bool take(const Frame &f){
+        if(f.command!=ListenOnBoot||!f.valid())return false;
+        for(auto id:seen)if(id==f.transaction)return false;
+        seen[cursor]=f.transaction;
+        cursor=(cursor+1)%16;
+        return true;
+    }
+};
+
+// R5 extends only v2 Open for authenticated reads. An R4 peer replaces
+// the request token with its challenge and continues the legacy exchange.
+inline bool readTag(const Frame &f) {
+    return f.version==2 && (f.command==Sample || f.command==Status || f.command==Info) &&
+           f.token[0]=='R' && f.token[1]=='5' && f.token[2]<=1;
+}
+inline bool directRead(const Frame &f) {
+    return f.valid() && f.phase==Open && readTag(f);
+}
+struct ReadWindow {
+    // Suppress repeated radio deliveries. No sensor results or keys retained.
+    uint32_t ids[32]={};
+    uint8_t cursor=0;
+    bool take(const Frame &f) {
+        if(!directRead(f))return false;
+        for(auto id:ids)if(id==f.transaction)return false;
+        ids[cursor]=f.transaction;
+        cursor=(cursor+1)%32;
+        return true;
+    }
+};
+
+// Only the app requests one reading. No periodic W-Bus timer or sample history.
+enum EndReason : uint8_t { NoReason, TakenOver, BusFault, TimedOut, StopConfirmed, StartFailed };
+struct Reading {
+    uint8_t tempPlus50=255, flame=255;
+    uint16_t millivolts=0;
+};
+struct Report { Frame header; Reading reading; };
+static_assert(sizeof(Report)==32, "App result");
+struct OneShot {
+    bool waiting=false, echo=false;
+    uint32_t sent=0;
+    bool begin(uint32_t now) {
+        if (waiting) return false;
+        waiting=true; echo=false; sent=now; return true;
+    }
+    bool parse(const uint8_t *b, unsigned n, Reading &out) {
+        if (!waiting || due(sent,850)) return false;
+        if (n==5 && b[0]==0x24 && b[2]==0x50 && b[3]==5) echo=true;
+        if (!echo || n!=13 || b[0]!=0x42 || b[2]!=0xd0 || b[3]!=5) return false;
+        uint16_t mv=(uint16_t(b[5])<<8)|b[6];
+        if (mv<6000 || mv>18000 || b[4]<10 || b[4]>135) return false;
+        out={b[4],uint8_t(b[7]<=1?b[7]:255),mv};
+        waiting=false;
+        return true;
+    }
+};
+
+struct Gate {
+    Frame pending{};
+    uint32_t issued = 0;
+    bool live = false;
+    bool valid() const { return live && !due(issued, 18000); }
+    bool consume(const Frame &f) {
+        if (!valid() || f.phase != Confirm || !f.matches(pending)) return false;
+        live = false;
+        return true;
+    }
+};
+
+struct Button {
+    bool raw = false, stable = false, armed = false, fired = false, firstTap = false;
+    uint32_t changed = 0, down = 0, released = 0;
+    Command poll(bool pressed, uint32_t now) {
+        if (pressed != raw) { raw = pressed; changed = now; }
+        if (!armed) {
+            if (!pressed && due(changed, 80)) armed = true;
+            return None;
+        }
+        if (stable != raw && due(changed, 35)) {
+            stable = raw;
+            if (stable) {
+                down = changed;
+                fired = false;
+            } else if (!fired) {
+                if (uint32_t(changed - down) >= 2000) { firstTap = false; return Heat; }
+                if (firstTap) { firstTap = false; return Stop; }
+                firstTap = true;
+                released = now;
+            }
+        }
+        if (stable && raw && !fired && due(down, 2000)) {
+            fired = true;
+            firstTap = false;
+            return Heat;
+        }
+        if (firstTap && !stable && !raw && due(released, 450)) {
+            firstTap = false;
+            return Status;
+        }
+        return None;
+    }
+};
+} // namespace webasto
