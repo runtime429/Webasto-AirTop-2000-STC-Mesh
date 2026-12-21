@@ -84,7 +84,7 @@ static size_t info(uint8_t *out,bool full,uint8_t op) {
         Bluefruit.getAddr(out+9);
         for(unsigned i=0;i<4;i++)if(readSlot(i,out+16+6*i))out[15]|=1u<<i;
     }
-    snprintf((char*)out+40,24,"R10-%s",optstr(APP_VERSION));
+    snprintf((char*)out+40,24,"R11-%s",optstr(APP_VERSION));
     airTopRoute(out+64);
     return 104;
 }

@@ -18,7 +18,10 @@ public final class Home extends Activity {
     private LinearLayout body;
     private TextView brand,status,actual,target,remaining,voltage,flame,reception,details;
     private Button connection,start,stop,pair,list,disconnect,hours,faults,closeRemote;
-    private Switch t114Switch;
+    private Switch t114Switch,debugSwitch;
+    private TextView debugStatus;
+    private Button recordings;
+    private String saveLog;
     void showDiagnostic(int cmd,String text){
         if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle(cmd==Wire.HOURS?"Betriebsstunden":"Fehlerspeicher")
             .setMessage(text).setPositiveButton("Schließen",null).show();
@@ -256,6 +259,24 @@ public final class Home extends Activity {
         t114Switch=new Switch(this);t114Switch.setText("T114 BT aktivieren");t114Switch.setTextColor(INK);
         t114Switch.setTextSize(17);t114Switch.setMinHeight(dp(52));t114Switch.setSwitchPadding(dp(12));
         t114Switch.setOnClickListener(v->toggleDirect());add(t114Switch,14);
+        debugSwitch=new Switch(this);
+        debugSwitch.setText("W-Bus-Debug");debugSwitch.setTextColor(INK);
+        debugSwitch.setTextSize(17);debugSwitch.setMinHeight(dp(52));debugSwitch.setSwitchPadding(dp(12));
+        debugSwitch.setOnClickListener(v->{
+            Session s=Session.current;
+            if(s==null)return;
+            boolean requested=debugSwitch.isChecked();
+            debugSwitch.setChecked(s.capture.desired);
+            if(!requested){s.requestCapture(false);return;}
+            new AlertDialog.Builder(this).setTitle("W-Bus aufzeichnen?")
+                .setMessage("Alle empfangenen Bytes und eigenen Sendungen werden mit Zeitstempel in einer CSV auf diesem Handy gespeichert. Der Busadapter bleibt wach. Die Aufnahme läuft auch bei gesperrtem Bildschirm und endet beim Trennen. Die Heizung bleibt bedienbar.")
+                .setNegativeButton("Abbrechen",null).setPositiveButton("Aufzeichnen",(d,w)->{
+                    if(s==Session.current)s.requestCapture(true);
+                }).show();
+        });
+        add(debugSwitch,8);
+        debugStatus=title("",14,MUTED,5);
+        recordings=action("W-Bus-Mitschnitte",0,false,10,v->BusFiles.list(this));
         hours=action("Betriebsstunden lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.HOURS,24,40);});
         faults=action("Fehlerspeicher lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.ERRORS,24,40);});
         closeRemote=action("T114 BT über LoRa beenden",0,false,10,v->{
@@ -380,6 +401,7 @@ public final class Home extends Activity {
         editor.setBackground(shade);
         bluetooth=new Pairing(this);cockpit();accessories();buildEditor();show(home);
         setContentView(root);
+        if(b!=null)saveLog=b.getString("exportCsv");
         releases.start();
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)
             {permissionPending=true;requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},41);}
@@ -498,6 +520,14 @@ public final class Home extends Activity {
         Local.State info=s==null?null:s.local;
         boolean direct=s!=null&&s.direct();
         boolean can=linked&&!s.busy&&!s.sampling&&!UpdateFlow.running()&&!UpdateFlow.verifying();
+        debugSwitch.setVisibility(direct?View.VISIBLE:View.GONE);
+        boolean supported=direct&&linked&&UpdateBundle.revision(s.remote)>=11;
+        debugSwitch.setChecked(direct&&s.capture.desired);
+        debugSwitch.setEnabled(supported&&!s.capture.transition);
+        debugStatus.setVisibility(direct?View.VISIBLE:View.GONE);
+        debugStatus.setText(!supported?"Benötigt T114 direkt mit R11 oder neuer":
+            s.capture.message.isEmpty()?"CSV pro Sitzung · auch bei gesperrtem Bildschirm":s.capture.message);
+        recordings.setEnabled(!UpdateFlow.running());
         t114Switch.setChecked(direct);
         t114Switch.setEnabled(can&&(direct||UpdateBundle.revision(s.remote)>=10));
         t114Switch.setText(direct?"T114 BT · "+s.minutesLeft()+" min":DirectLease.present(this)?"T114 BT erneut verbinden":"T114 BT aktivieren");
@@ -536,8 +566,21 @@ public final class Home extends Activity {
         if(s==null)useUsb(true);
         else s.opened();
     }
+    void exportLog(String filename){
+        saveLog=filename;
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/csv")
+            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,filename),91);
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);out.putString("exportCsv",saveLog);
+    }
     @Override protected void onActivityResult(int request,int status,Intent data){
         super.onActivityResult(request,status,data);
+        if(request==91){
+            if(status==RESULT_OK&&data!=null&&data.getData()!=null&&saveLog!=null)
+                BusFiles.export(this,saveLog,data.getData());
+            saveLog=null;
+        }
         if(request==AppRelease.PERMISSION)releases.permissionReturned();
         if(request==82&&status==RESULT_OK&&data!=null&&data.getData()!=null)UpdateFlow.importUri(this,data.getData());
     }

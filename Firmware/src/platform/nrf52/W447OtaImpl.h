@@ -13,6 +13,9 @@ static BLECharacteristic directOut("197a4473-6e9a-471d-81ab-0f50fd268a20");
 static uint8_t pendingFrame[28];
 static volatile bool pendingFrameReady=false;
 static volatile uint16_t directHandle=BLE_CONN_HANDLE_INVALID;
+static volatile uint16_t traceHandle=BLE_CONN_HANDLE_INVALID;
+static volatile uint8_t traceRequest=0;
+static volatile uint32_t traceId=0;
 static volatile uint32_t closingAt=0;
 #endif
 static volatile bool controlMode=false;
@@ -27,7 +30,17 @@ static bool authenticated(uint16_t h) {
 #ifdef HELTEC_T114
 static void incoming(uint16_t h,BLECharacteristic *,uint8_t *data,uint16_t n){
     if(n!=40 || !directActive() || closingAt || !authenticated(h) || memcmp(expected,data,12) ||
-       !directOut.notifyEnabled(h) || pendingFrameReady)return;
+       !directOut.notifyEnabled(h))return;
+    if(!memcmp(data+12,"DB11",4)){
+        uint32_t id=0;memcpy(&id,data+16,4);
+        uint8_t kind=data[20];
+        if(!id||directHandle!=h||(kind!=1&&kind!=2&&kind!=5))return;
+        if(kind!=1&&(traceHandle!=h||id!=traceId))return;
+        if(traceRequest&&kind!=2)return;
+        traceHandle=h;traceId=id;__DMB();traceRequest=kind;
+        return;
+    }
+    if(pendingFrameReady)return;
     directHandle=h;
     memcpy(pendingFrame,data+12,28);
     __DMB();pendingFrameReady=true;
@@ -93,6 +106,7 @@ void otaClose() {
     memset(expected,0,sizeof(expected));memset(ticket,0,sizeof(ticket));
 #ifdef HELTEC_T114
     controlMode=false;pendingFrameReady=false;closingAt=0;directHandle=BLE_CONN_HANDLE_INVALID;
+    traceHandle=BLE_CONN_HANDLE_INVALID;traceRequest=0;traceId=0;
     memset(pendingFrame,0,sizeof(pendingFrame));
     if(!installed)return;
     Bluefruit.Advertising.restartOnDisconnect(false);
@@ -133,6 +147,28 @@ bool otaOpen(const uint8_t *nonce,bool direct) {
 }
 #ifdef HELTEC_T114
 bool directActive(){return controlMode && otaAlive();}
+void debugDisconnect(uint16_t h){
+    if(directHandle==h){directHandle=BLE_CONN_HANDLE_INVALID;pendingFrameReady=false;}
+    if(traceHandle==h){traceHandle=BLE_CONN_HANDLE_INVALID;traceRequest=0;traceId=0;}
+}
+bool debugConnected(){
+    const uint16_t h=traceHandle;
+    return h!=BLE_CONN_HANDLE_INVALID&&h==directHandle&&directActive()&&!closingAt&&
+           authenticated(h)&&directOut.notifyEnabled(h);
+}
+bool debugTake(uint8_t *command,uint32_t *id){
+    if(!traceRequest||!debugConnected())return false;
+    __DMB();*command=traceRequest;*id=traceId;traceRequest=0;return true;
+}
+bool debugSend(const uint8_t *data,uint16_t length){
+    // Nonblocking. A full BLE queue must never stall W-Bus processing.
+    uint32_t id;memcpy(&id,data+4,4);
+    if(!debugConnected()||id!=traceId||length>81)return false;
+    ble_gatts_hvx_params_t hvx{};
+    hvx.handle=directOut.handles().value_handle;hvx.type=BLE_GATT_HVX_NOTIFICATION;
+    hvx.p_len=&length;hvx.p_data=const_cast<uint8_t*>(data);
+    return sd_ble_gatts_hvx(traceHandle,&hvx)==NRF_SUCCESS;
+}
 bool directTake(uint8_t *frame){
     if(!directActive()||!pendingFrameReady||closingAt)return false;
     __DMB();memcpy(frame,pendingFrame,28);pendingFrameReady=false;

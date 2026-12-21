@@ -87,6 +87,9 @@ void onConnect(uint16_t conn_handle)
  */
 void onDisconnect(uint16_t conn_handle, uint8_t reason)
 {
+#ifdef HELTEC_T114
+    debugDisconnect(conn_handle);
+#endif
 #ifdef SEEED_XIAO_NRF52840_KIT
     w447::trusted=BLE_CONN_HANDLE_INVALID;
     w447InfoPending=false;

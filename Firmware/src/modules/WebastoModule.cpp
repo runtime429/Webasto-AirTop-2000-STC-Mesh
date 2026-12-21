@@ -10,6 +10,7 @@
 #include "../platform/nrf52/W447Ota.h"
 #ifdef HELTEC_T114
 #include "WBusController.h"
+#include "WBusDebug.h"
 #include <nrf_gpio.h>
 #else
 extern void w447Tick();
@@ -35,7 +36,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                     n+=diagnostic->length;
                     memcpy(bytes+32,diagnostic->data,diagnostic->length);
                 }else if(f.command==Info||(readTag(f)&&f.token[2]==1)){
-                    snprintf((char*)bytes+32,24,"R10-%s",optstr(APP_VERSION));n=56;
+                    snprintf((char*)bytes+32,24,"R11-%s",optstr(APP_VERSION));n=56;
                 }
             }
             directReply(bytes,n);
@@ -58,7 +59,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(f.command==Info || (readTag(f) && f.token[2]==1)){
                 auto tail=p->decoded.payload.bytes+sizeof(Report);
                 memset(tail,0,24);
-                snprintf((char*)tail,24,"R10-%s",optstr(APP_VERSION));
+                snprintf((char*)tail,24,"R11-%s",optstr(APP_VERSION));
                 p->decoded.payload.size+=24;
             }
         }
@@ -253,9 +254,11 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         }
     }
     bool localHeld=false;
+    WBusDebug capture;
     uint32_t resetAt=0;
     struct Port {
         WebastoModule &owner;
+        bool physical=false;
         void settle() { delayMicroseconds(100); }
         void enable(bool on) { digitalWrite(enablePin,on?HIGH:LOW); }
         void recessive() {
@@ -269,6 +272,9 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             pinMode(rxPin,INPUT_PULLUP);
         }
         void power(bool on) {
+            if(owner.capture.enabled)on=true;
+            if(on&&physical)return;
+            physical=on;
             if (on) {
                 recessive();
                 Serial2.setPins(rxPin,txPin);
@@ -280,14 +286,18 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         }
         bool lineClear() { return digitalRead(rxPin)==HIGH && Serial2.available()==0; }
         void trace(const uint8_t *b, unsigned n) {
-            // No UART data in logs. The sensor result goes straight to the requester.
+            // The raw tap runs before parsing. Never log bytes to Meshtastic.
             Reading value;
             if (owner.query.parse(b,n,value)) {
                 owner.report(owner.readingRequest,value,&owner.query);
                 owner.query=OneShot{};
             }
         }
-        void write(const uint8_t *b, unsigned n) { Serial2.write(b,n); }
+        void write(const uint8_t *b, unsigned n) {
+            uint32_t began=millis();
+            unsigned sent=Serial2.write(b,n);
+            if(sent)owner.capture.transmit(b,sent,began);
+        }
         void logState(State state) { LOG_INFO("WB state=%u",state); }
         void result(Outcome r) { owner.answer(r); }
     } port{*this};
@@ -423,6 +433,14 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
     }
     int32_t poll(uint32_t now) {
         directTick();
+        bool wasCapturing=capture.enabled;
+        if(capture.session)capture.tick(debugConnected(),now);
+        uint8_t kind;uint32_t id;
+        if(debugTake(&kind,&id)){
+            if(kind==WBusDebug::Start&&capture.session!=id)capture.reset();
+            capture.control(kind,id,now);
+        }
+        if(wasCapturing!=capture.enabled)port.power(controller.powered());
         Frame local{};
         if(directTake((uint8_t*)&local) && local.version==2 && (local.phase==Open||local.phase==Confirm)){
             local.version=4;
@@ -438,10 +456,14 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             }
         }
         localHeld=held;
-        if (controller.powered()) {
-            for (unsigned i=0; i<128 && controller.powered() && Serial2.available(); ++i) {
+        if (controller.powered() || capture.enabled) {
+            for (unsigned i=0; i<128 && (controller.powered()||capture.enabled) && Serial2.available(); ++i) {
                 int b=Serial2.read();
-                if (b>=0) controller.feed(uint8_t(b),millis());
+                if (b>=0){
+                    uint32_t at=millis();
+                    capture.receive(uint8_t(b),at);
+                    if(controller.powered())controller.feed(uint8_t(b),at);
+                }
             }
         }
         controller.tick(millis(),held);
@@ -458,6 +480,8 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             report(readingRequest,missing(controller.state!=Running?ReadError::Interrupted:
                                           query.echo?ReadError::NoSensor:ReadError::NoSensorEcho));
         }
+        if(capture.count)capture.drain(debugSend);
+        if(capture.enabled||capture.count)return 15;
         if (!controller.powered()) {
             // LIN activity can latch standby. Pulse EN with TX recessive to re-enter sleep.
             if (digitalRead(rxPin)==LOW && due(resetAt,5000)) {

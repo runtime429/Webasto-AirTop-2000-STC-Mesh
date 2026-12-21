@@ -75,7 +75,7 @@ final class AppRelease {
     private boolean blocked(){
         Session s=Session.current;
         return UsbSetup.open||UpdateFlow.running()||UpdateFlow.verifying()||
-            (s!=null&&(s.active||s.busy||!s.ready));
+            (s!=null&&(s.active||s.busy||s.capture.busy()||!s.ready));
     }
     private void check(Button button){
         if(downloading||waitingForPermission||readyToInstall){note("Update läuft bereits");return;}

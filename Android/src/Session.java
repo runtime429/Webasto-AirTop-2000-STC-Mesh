@@ -32,6 +32,16 @@ public final class Session extends Service {
         if(this.live&&!usbSwitch&&recovery.expired(now()))expired();
     };
     void manage(byte[] b){if(live&&ready&&!wireless&&screen!=null)admin.set(b);}
+    final WBusCapture capture=new WBusCapture();
+    static java.io.File logDirectory(Context c){return new java.io.File(c.getFilesDir(),"wbus");}
+    void requestCapture(boolean on){
+        if(!live||!ready||!direct()||UpdateBundle.revision(remote)<11)return;
+        capture.request(on);refreshView();
+    }
+    private void traceStatus(){
+        refreshView();
+        ui.post(()->{if(live&&current==this&&nm!=null)nm.notify(1,notification(notice,false,null));});
+    }
     private void refreshView(){
         ui.post(()->{if(live&&current==this&&screen!=null)screen.diagnostics();});
     }
@@ -95,6 +105,7 @@ public final class Session extends Service {
             line=Alerts.label(result==null?6:result.code)+" · "+mins+" min übrig";
         }
         if(old&&last!=null)line+=" · Stand "+history.timestamp();
+        if(!event&&capture.recording)line="W-Bus REC · "+line;
         String expanded=line;
         if(heating && result!=null && result.readError!=0)expanded+="\n"+s;
         if(heating && !old && Monitoring.measured(result)){
@@ -313,14 +324,39 @@ public final class Session extends Service {
     }
 
     private boolean directCommands(BleLink link)throws IOException{
+        try{return directLoop(link);}
+        finally{
+            if(capture.busy()){
+                byte[] remaining;
+                while((remaining=link.busPackets.poll())!=null)capture.accept(remaining,now(),System.currentTimeMillis());
+                capture.close("Direktverbindung beendet");
+                traceStatus();
+            }
+        }
+    }
+    private boolean directLoop(BleLink link)throws IOException{
         Monitoring monitor=new Monitoring();
         Job job=new Job(INFO,24,40,now());link.send(job.frame());
-        long sent=now(),pulse=sent;
+        long sent=now(),pulse=sent,lastView=0;
+        String lastMessage="";
+        java.io.File logs=logDirectory(this);
         boolean repeated=false;
         while(live&&now()<directUntil){
             long n=now();
             if(!lock.isHeld())lock.acquire(10800000L);
             if(n-pulse>=30000){pulse=n;refreshView();}
+            if(ready&&UpdateBundle.revision(remote)>=11){
+                boolean was=capture.recording;
+                byte[] packet;
+                while((packet=link.busPackets.poll())!=null)capture.accept(packet,n,System.currentTimeMillis());
+                if(capture.busy()){
+                    byte[] command=capture.tick(logs,n,System.currentTimeMillis());
+                    if(command!=null)link.send(command);
+                }
+                if(was!=capture.recording||(!lastMessage.equals(capture.message)&&n-lastView>=750)){
+                    lastView=n;lastMessage=capture.message;traceStatus();
+                }
+            }
             Job task=ready?manual.take():null;
             if(task!=null){
                 if(n>=task.deadline){busy=false;update("Auftrag abgelaufen","",null);continue;}
