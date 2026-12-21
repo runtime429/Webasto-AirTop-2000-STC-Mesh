@@ -400,7 +400,8 @@ extern "C" int tests(unsigned id){
             r.tick(132);CHECK(failed(ReadError::NoProbe)&&b.writes==1);break;
         }
         r.tick(383);
-        if(id==75){r.rx({0x33,5,0xd0,0x3a,3,0xf5,0x2b});CHECK(failed(ReadError::Sequence)&&b.writes==1);break;}
+        if(id==75){r.rx({0x33,5,0xd0,0x3a,3,0xf5,0x2b});CHECK(failed(ReadError::Sequence)&&b.writes==1);
+            CHECK(c.idle.deviation[0]==3&&c.idle.deviation[1]==6&&c.idle.deviation[2]==0x2a&&c.idle.deviation[3]==0x2b);break;}
         if(id==76){r.rx({0x33,5});r.tick(150);CHECK(failed(ReadError::Partial)&&b.writes==1);break;}
         r.rx(init);
         if(id==77){r.rx({0x34,4,0x44,0x2a,0,0x5e});CHECK(failed(ReadError::Sequence)&&b.writes==1);break;}

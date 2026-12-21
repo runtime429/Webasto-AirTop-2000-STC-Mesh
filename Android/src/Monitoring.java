@@ -4,6 +4,18 @@ import static de.vito.fernwaerme.Wire.*;
 // No readings retained between packets. Poll only while Session has a verified link.
 final class Monitoring {
     private int misses;
+    private boolean missedRadio;
+    void radioTimeout(int command){
+        if(command==SAMPLE||command==STATUS||command==INFO)missedRadio=true;
+    }
+    // A matched sensor response already includes the result of a fresh probe.
+    // After radio loss a later status may be our first proof of reachability.
+    boolean resumeSample(int command,Result r){
+        if(command==SAMPLE){missedRadio=false;return false;}
+        if(!missedRadio||(command!=STATUS&&command!=INFO)||r==null||
+            (r.code!=5&&!r.active()))return false;
+        missedRadio=false;return true;
+    }
     // R6/R7 protect the bus for 20 s after the end of an idle probe.
     static final long RETRY_MS=21000L;
     static String readFailure(int code){
@@ -16,7 +28,7 @@ final class Monitoring {
             case 0x86:return "Keine Initialisierung";
             case 0x87:return "MultiControl-Abfrage fehlt";
             case 0x88:return "Antwort auf MultiControl fehlt";
-            case 0x89:return "Unerwartete Aufweckfolge";
+            case 0x89:return "W-Bus · Unerwartete Aufweckfolge (0x89)";
             case 0x8a:return "Echo der Sensorabfrage fehlt";
             case 0x8b:return "Sensor antwortet nicht";
             case 0x8c:return "Ungültige Sensorantwort";

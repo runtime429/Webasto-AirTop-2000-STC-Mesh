@@ -18,8 +18,8 @@ final class BusFiles {
     static void list(Home h){
         File[] files=Session.logDirectory(h).listFiles(f->valid(f.getName())&&f.isFile());
         if(files==null||files.length==0){
-            new AlertDialog.Builder(h).setTitle("W-Bus-Mitschnitte")
-                .setMessage("Noch keine Aufnahme. Den T114 direkt verbinden und W-Bus-Debug einschalten. Die CSV-Dateien bleiben im privaten App-Speicher. Vor einer Deinstallation die gewünschten Dateien exportieren.")
+            new AlertDialog.Builder(h).setTitle("W-Bus- und LoRa-Mitschnitte")
+                .setMessage("Noch keine Aufnahme. Den T114 direkt verbinden und Debug einschalten. Die CSV-Dateien bleiben im privaten App-Speicher. Vor einer Deinstallation die gewünschten Dateien exportieren.")
                 .setPositiveButton("Schließen",null).show();
             return;
         }
@@ -30,7 +30,7 @@ final class BusFiles {
             labels[i]=name.substring(5,15)+"   "+name.substring(16,24).replace('-',':')+
                 "   ·   "+(open(name)?"REC":(f.length()+1023)/1024+" KB");
         }
-        new AlertDialog.Builder(h).setTitle("W-Bus-Mitschnitte · "+files.length)
+        new AlertDialog.Builder(h).setTitle("W-Bus- und LoRa-Mitschnitte · "+files.length)
             .setItems(labels,(d,i)->{
                 File f=files[i];String name=f.getName();
                 if(open(name)){Toast.makeText(h,"Bitte zuerst die Aufnahme beenden",Toast.LENGTH_LONG).show();return;}

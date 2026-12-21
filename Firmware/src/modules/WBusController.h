@@ -79,6 +79,7 @@ inline Reading missing(ReadError error) { return {255,static_cast<uint8_t>(error
 template<class IO> struct IdleProbe {
     enum Stage : uint8_t { Off, Silence, Echo, Init, Probe, Ack, Settle, Sensor };
     Stage stage=Off;
+    uint8_t deviation[4]{};
     IO &io;
     OneShot sample{};
     uint8_t kind=Sample;
@@ -92,6 +93,7 @@ template<class IO> struct IdleProbe {
     bool begin(uint32_t now,bool powered=false,uint32_t observed=0,uint8_t type=Sample){
         if(busy()||done||coolingDown())return false;
         if(type!=Sample&&type!=Hours&&type!=Errors)return false;
+        deviation[0]=0;
         kind=type;value=Reading{};sample=OneShot{};parser.count=0;
         began=now-(powered&&observed<=busSilenceMs?observed:0);last=now;
         stage=Silence;if(!powered)io.power(true);return true;
@@ -144,7 +146,11 @@ template<class IO> struct IdleProbe {
         using namespace WakeFrames;
         const bool repeat=stage==Probe && (parser.count?parser.bytes[0]:b)==INIT[0];
         const uint8_t *expected=stage==Echo?WAKE:stage==Init||repeat?INIT:stage==Probe?PROBE:ACK;
-        if(b!=expected[parser.count]){fail(now,ReadError::Sequence);return;}
+        if(b!=expected[parser.count]){
+            deviation[0]=repeat?Init:stage;deviation[1]=parser.count;
+            deviation[2]=expected[parser.count];deviation[3]=b;
+            fail(now,ReadError::Sequence);return;
+        }
         parser.bytes[parser.count++]=b;
         if(parser.count==expected[1]+2){
             parser.count=0;

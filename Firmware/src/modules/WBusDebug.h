@@ -12,6 +12,8 @@ struct WBusDebug {
     unsigned head=0,count=0;
     uint32_t session=0,sequence=0,renewed=0,lastByte=0;
     bool enabled=false;
+    void *context=nullptr;
+    void (*sink)(void *,uint8_t,uint32_t,const uint8_t *,unsigned)=nullptr;
     uint8_t rx[64]{},used=0;
     uint32_t firstByte=0;
     void reset(){
@@ -20,6 +22,7 @@ struct WBusDebug {
     }
     void push(uint8_t kind,uint32_t now,const uint8_t *bytes=nullptr,unsigned n=0){
         if(!session||n>64)return;
+        if(sink){if(kind==Rx||kind==Tx)sink(context,kind,now,bytes,n);return;}
         // On overload retain the most recent data, including the stop acknowledgement.
         if(count==slots){head=(head+1)%slots;--count;}
         Block &b=queue[(head+count++)%slots];
@@ -48,7 +51,7 @@ struct WBusDebug {
         if(used&&uint32_t(now-lastByte)>=30)flush();
         if(!used)firstByte=now;
         lastByte=now;rx[used++]=b;
-        if(used==sizeof rx)flush();
+        if(used==(sink?60:sizeof rx))flush();
     }
     void transmit(const uint8_t *p,unsigned n,uint32_t now){
         if(!enabled)return;

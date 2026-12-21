@@ -268,15 +268,17 @@ public final class Home extends Activity {
             boolean requested=debugSwitch.isChecked();
             debugSwitch.setChecked(s.capture.desired);
             if(!requested){s.requestCapture(false);return;}
-            new AlertDialog.Builder(this).setTitle("W-Bus aufzeichnen?")
-                .setMessage("Alle empfangenen Bytes und eigenen Sendungen werden mit Zeitstempel in einer CSV auf diesem Handy gespeichert. Der Busadapter bleibt wach. Die Aufnahme läuft auch bei gesperrtem Bildschirm und endet beim Trennen. Die Heizung bleibt bedienbar.")
+            boolean ring=UpdateBundle.revision(s.remote)>=12;
+            new AlertDialog.Builder(this).setTitle(ring?"W-Bus und LoRa aufzeichnen?":"W-Bus aufzeichnen?")
+                .setMessage(ring?"Der T114 speichert W-Bus und LoRa-Heizbefehle in einem 128-KiB-Ringspeicher. Alte Daten werden überschrieben. Die Aufnahme läuft auch nach dem Trennen bis zum Ende der Bluetooth-Freigabe weiter. Der Busadapter bleibt wach. Beim direkten Verbinden holt die App neue Daten automatisch als CSV ab.":
+                    "Alle empfangenen Bytes und eigenen Sendungen werden mit Zeitstempel in einer CSV auf diesem Handy gespeichert. Der Busadapter bleibt wach. Die Aufnahme läuft auch bei gesperrtem Bildschirm und endet beim Trennen. Die Heizung bleibt bedienbar.")
                 .setNegativeButton("Abbrechen",null).setPositiveButton("Aufzeichnen",(d,w)->{
                     if(s==Session.current)s.requestCapture(true);
                 }).show();
         });
         add(debugSwitch,8);
         debugStatus=title("",14,MUTED,5);
-        recordings=action("W-Bus-Mitschnitte",0,false,10,v->BusFiles.list(this));
+        recordings=action("W-Bus- und LoRa-Mitschnitte",0,false,10,v->BusFiles.list(this));
         hours=action("Betriebsstunden lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.HOURS,24,40);});
         faults=action("Fehlerspeicher lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.ERRORS,24,40);});
         closeRemote=action("T114 BT über LoRa beenden",0,false,10,v->{
@@ -522,6 +524,7 @@ public final class Home extends Activity {
         boolean can=linked&&!s.busy&&!s.sampling&&!UpdateFlow.running()&&!UpdateFlow.verifying();
         debugSwitch.setVisibility(direct?View.VISIBLE:View.GONE);
         boolean supported=direct&&linked&&UpdateBundle.revision(s.remote)>=11;
+        debugSwitch.setText(supported&&UpdateBundle.revision(s.remote)>=12?"W-Bus + LoRa · Debug":"W-Bus-Debug");
         debugSwitch.setChecked(direct&&s.capture.desired);
         debugSwitch.setEnabled(supported&&!s.capture.transition);
         debugStatus.setVisibility(direct?View.VISIBLE:View.GONE);

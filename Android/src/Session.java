@@ -105,7 +105,7 @@ public final class Session extends Service {
             line=Alerts.label(result==null?6:result.code)+" · "+mins+" min übrig";
         }
         if(old&&last!=null)line+=" · Stand "+history.timestamp();
-        if(!event&&capture.recording)line="W-Bus REC · "+line;
+        if(!event&&capture.recording)line=(archive==null?"W-Bus REC · ":"W-Bus + LoRa REC · ")+line;
         String expanded=line;
         if(heating && result!=null && result.readError!=0)expanded+="\n"+s;
         if(heating && !old && Monitoring.measured(result)){
@@ -323,10 +323,15 @@ public final class Session extends Service {
         update(endMessage+" · wechsle zum XIAO","",null);
     }
 
+    private WBusArchive archive;
     private boolean directCommands(BleLink link)throws IOException{
         try{return directLoop(link);}
         finally{
-            if(capture.busy()){
+            if(archive!=null){
+                byte[] remaining;
+                while((remaining=link.busPackets.poll())!=null)archive.accept(remaining,now());
+                archive.close();archive=null;traceStatus();
+            }else if(capture.busy()){
                 byte[] remaining;
                 while((remaining=link.busPackets.poll())!=null)capture.accept(remaining,now(),System.currentTimeMillis());
                 capture.close("Direktverbindung beendet");
@@ -348,11 +353,15 @@ public final class Session extends Service {
             if(ready&&UpdateBundle.revision(remote)>=11){
                 boolean was=capture.recording;
                 byte[] packet;
-                while((packet=link.busPackets.poll())!=null)capture.accept(packet,n,System.currentTimeMillis());
-                if(capture.busy()){
-                    byte[] command=capture.tick(logs,n,System.currentTimeMillis());
-                    if(command!=null)link.send(command);
+                byte[] request=null;
+                if(archive!=null){
+                    while((packet=link.busPackets.poll())!=null)archive.accept(packet,n);
+                    request=archive.tick(n,System.currentTimeMillis());
+                }else{
+                    while((packet=link.busPackets.poll())!=null)capture.accept(packet,n,System.currentTimeMillis());
+                    if(capture.busy())request=capture.tick(logs,n,System.currentTimeMillis());
                 }
+                if(request!=null)link.send(request);
                 if(was!=capture.recording||(!lastMessage.equals(capture.message)&&n-lastView>=750)){
                     lastView=n;lastMessage=capture.message;traceStatus();
                 }
@@ -398,6 +407,7 @@ public final class Session extends Service {
                 if(!DirectLease.store(this,ticket,directUntil)){
                     ui.post(()->{if(screen!=null)android.widget.Toast.makeText(screen,"T114-Zugang nur für diese Sitzung verfügbar",android.widget.Toast.LENGTH_LONG).show();});
                 }
+                if(UpdateBundle.revision(remote)>=12)archive=new WBusArchive(logs,ticket.address,capture);
                 ready=true;openingSample=true;
             }
             if(cmd==SAMPLE&&Monitoring.measured(r))sampleMillis=time-sent;
@@ -510,6 +520,7 @@ public final class Session extends Service {
                         cable.send(route.toRadio(job.frame()));
                     }
                     if(job!=null&&n>=job.deadline){
+                        monitor.radioTimeout(job.command);
                         if(job==updateRequest){updateLost();job=null;next=0;continue;}
                         if(job.command==BT_ON||job.command==BT_OFF){
                             job=null;busy=false;next=0;update("T114-Bluetooth unbestätigt · Verbindung prüfen","",null);continue;
@@ -590,6 +601,7 @@ public final class Session extends Service {
                     int cmd=job.command;job=null;
                     boolean was=active;
                     active=r.active()||(r.code==3&&was);
+                    if(!UpdateFlow.verifying()&&monitor.resumeSample(cmd,r))openingSample=true;
                     retryQueued=Monitoring.retry(cmd,r,was,repeated);
                     next=retryQueued?arrived+Monitoring.RETRY_MS:
                          openingSample||legacyInfo?0:arrived+Monitoring.delay(cmd,r,was);

@@ -16,6 +16,9 @@ static volatile uint16_t directHandle=BLE_CONN_HANDLE_INVALID;
 static volatile uint16_t traceHandle=BLE_CONN_HANDLE_INVALID;
 static volatile uint8_t traceRequest=0;
 static volatile uint32_t traceId=0;
+static volatile uint16_t archiveHandle=BLE_CONN_HANDLE_INVALID;
+static volatile bool archivePending=false;
+static uint8_t archiveRequest[28];
 static volatile uint32_t closingAt=0;
 #endif
 static volatile bool controlMode=false;
@@ -31,6 +34,11 @@ static bool authenticated(uint16_t h) {
 static void incoming(uint16_t h,BLECharacteristic *,uint8_t *data,uint16_t n){
     if(n!=40 || !directActive() || closingAt || !authenticated(h) || memcmp(expected,data,12) ||
        !directOut.notifyEnabled(h))return;
+    if(!memcmp(data+12,"RG12",4)){
+        if(directHandle!=h||archivePending||data[20]<1||data[20]>3)return;
+        archiveHandle=h;memcpy(archiveRequest,data+12,28);__DMB();archivePending=true;
+        return;
+    }
     if(!memcmp(data+12,"DB11",4)){
         uint32_t id=0;memcpy(&id,data+16,4);
         uint8_t kind=data[20];
@@ -107,6 +115,7 @@ void otaClose() {
 #ifdef HELTEC_T114
     controlMode=false;pendingFrameReady=false;closingAt=0;directHandle=BLE_CONN_HANDLE_INVALID;
     traceHandle=BLE_CONN_HANDLE_INVALID;traceRequest=0;traceId=0;
+    archiveHandle=BLE_CONN_HANDLE_INVALID;archivePending=false;
     memset(pendingFrame,0,sizeof(pendingFrame));
     if(!installed)return;
     Bluefruit.Advertising.restartOnDisconnect(false);
@@ -148,8 +157,24 @@ bool otaOpen(const uint8_t *nonce,bool direct) {
 #ifdef HELTEC_T114
 bool directActive(){return controlMode && otaAlive();}
 void debugDisconnect(uint16_t h){
+    if(archiveHandle==h){archiveHandle=BLE_CONN_HANDLE_INVALID;archivePending=false;}
     if(directHandle==h){directHandle=BLE_CONN_HANDLE_INVALID;pendingFrameReady=false;}
     if(traceHandle==h){traceHandle=BLE_CONN_HANDLE_INVALID;traceRequest=0;traceId=0;}
+}
+bool ringConnected(){
+    auto h=archiveHandle;
+    return h!=BLE_CONN_HANDLE_INVALID&&h==directHandle&&directActive()&&!closingAt&&authenticated(h)&&directOut.notifyEnabled(h);
+}
+bool ringTake(uint8_t *request){
+    if(!archivePending||!ringConnected())return false;
+    __DMB();memcpy(request,archiveRequest,28);archivePending=false;return true;
+}
+bool ringSend(const uint8_t *bytes,uint16_t length){
+    if(!ringConnected()||length>96)return false;
+    ble_gatts_hvx_params_t hvx{};
+    hvx.handle=directOut.handles().value_handle;hvx.type=BLE_GATT_HVX_NOTIFICATION;
+    hvx.p_len=&length;hvx.p_data=const_cast<uint8_t*>(bytes);
+    return sd_ble_gatts_hvx(archiveHandle,&hvx)==NRF_SUCCESS;
 }
 bool debugConnected(){
     const uint16_t h=traceHandle;

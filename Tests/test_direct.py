@@ -18,6 +18,7 @@ stub=r'''
 #include <string.h>
 #include "W447Ota.h"
 #include "../../modules/WBusDebug.h"
+#include "../../modules/WBusRing.h"
 #define BLE_CONN_HANDLE_INVALID 65535
 #define NRF_SUCCESS 0
 #define __DMB() __asm__ volatile ("dmb")
@@ -50,6 +51,25 @@ struct Radio {
 '''
 tests=r'''
 #define CHECK(x) if(!(x))return __LINE__
+
+alignas(8) static uint8_t flash[32][4096];
+struct Store {
+    int ready=0;
+    bool available(){return true;}
+    const void *read(unsigned slot)const{return flash[slot];}
+    bool submit(unsigned slot,const void *page){
+        if(slot>=32||ready)return false;
+        memcpy(flash[slot],page,4096);ready=1;return true;
+    }
+    int result(){int r=ready;ready=0;return r;}
+};
+using Ring=webasto::WBusRing<Store>;
+extern "C" { uint8_t example[1024]; }
+static unsigned pos;
+bool stream(const uint8_t *p,unsigned n){
+    if(n>96||pos+n+1>sizeof example)return false;
+    example[pos++]=n;memcpy(example+pos,p,n);pos+=n;return true;
+}
 extern "C" int tests(){
     uint8_t frame[28],packet[40]={},ota[16]={'W','8','!','T'};
     clockMs=0xffff0000u;
@@ -89,6 +109,43 @@ extern "C" int tests(){
     capture.control(1,21,clockMs);debugDisconnect(0);
     capture.tick(debugConnected(),clockMs);
     CHECK(!capture.enabled&&!debugConnected()&&!capture.count&&!debugTake(&cmd,&id));
+
+    // Re-establish a valid direct session before pulling the ring.
+    packet[12]=87;incoming(0,nullptr,packet,40);CHECK(directTake(frame));
+    memcpy(packet+12,"RG12",4);packet[20]=1;
+    packet[0]=0;incoming(0,nullptr,packet,40);CHECK(!ringTake(frame));
+    packet[0]=42;incoming(0,nullptr,packet,40);CHECK(ringConnected()&&ringTake(frame)&&frame[8]==1);
+    debugDisconnect(0);CHECK(!ringConnected());
+    Ring a;CHECK(a.start(55,1797711111000ULL,0xfffffff0));
+    uint8_t raw[60]={0,255,1},mesh[24]={2,1,1,0,24,40};
+    mesh[16]=156;mesh[17]=255;mesh[18]=8;
+    a.add(3,10,raw,3);a.add(5,20,mesh,24);
+    a.add(4,30,raw,3);a.add(6,40,mesh,24);
+    CHECK(a.active==55&&a.next==6);
+    a.request(42,0);
+    a.transmit([](const uint8_t*,unsigned){return false;});CHECK(a.status&&a.cursor==1);
+    while(a.token)a.transmit(stream);
+    // Loss of the BLE link does not end capture, and the next request resumes.
+    uint8_t mismatch[]={3,6,0x2a,0x2b};a.add(7,55,mismatch,4);a.stop(60);a.poll(61);
+    CHECK(!a.active&&a.next==8&&a.oldest()==1);
+    Ring reboot;reboot.mount();CHECK(reboot.next==8&&reboot.oldest()==1);
+    reboot.request(43,6);while(reboot.token)reboot.transmit(stream);
+    for(unsigned n=0;n<40;n++){
+        CHECK(reboot.start(60+n,1797711111000ULL+n*2000,n*2000));
+        reboot.add(3,n*2000,raw,60);reboot.stop(n*2000+100);reboot.poll(n*2000+101);
+        CHECK(!reboot.error);
+    }
+    Ring wrapped;wrapped.mount();CHECK(wrapped.next==128&&wrapped.oldest()==32&&wrapped.seek(4)==32);
+    CHECK(!wrapped.locate(31)&&wrapped.locate(32)&&wrapped.locate(127));
+    // Simulated interrupted write. A damaged page must not be sent over BLE.
+    flash[8][33]^=8;
+    Ring lost;lost.mount();CHECK(lost.next==125&&!lost.locate(127));
+    CHECK(lost.start(777,1797711111000ULL,0));
+    lost.poll(119999);CHECK(!lost.pending);
+    lost.poll(120000);CHECK(lost.pending);lost.poll(120001);CHECK(!lost.pending);
+    for(int i=0;i<180;i++){lost.add(3,120002+i,raw,60);lost.poll(120002+i);}
+    CHECK(!lost.error&&lost.active==777);
+    lost.stop(120500);lost.poll(120501);CHECK(!lost.error);
     clockMs+=21599999u;directTick();CHECK(directActive()&&!Bluefruit.closed);
     ++clockMs;directTick();CHECK(!directActive()&&Bluefruit.closed&&Bluefruit.Advertising.stopped);
     CHECK(!expected[0]);incoming(0,nullptr,packet,40);CHECK(!directTake(frame));
@@ -115,8 +172,11 @@ with TemporaryDirectory() as tmp:
                 cpu.mem_write(seg['p_vaddr'],seg.data())
         cpu.reg_write(UC_ARM_REG_SP,0xf0000)
         cpu.reg_write(UC_ARM_REG_LR,0xe0001)
-        cpu.emu_start(elf.header.e_entry|1,0xe0000,count=2000000)
+        cpu.emu_start(elf.header.e_entry|1,0xe0000,count=30000000)
         assert cpu.reg_read(UC_ARM_REG_PC)==0xe0000
         rc=cpu.reg_read(UC_ARM_REG_R0)
         if rc:raise AssertionError((rc,source.read_text().splitlines()[rc-1]))
-        print('PASS capture authorization, unknown bytes, overflow, stop, disconnect, TTL, 6h boundary across timer wrap, manual shutdown, ticket, authentication level, OTA separation')
+        if __import__('os').environ.get('WB_RING_FIXTURE'):
+            addr=elf.get_section_by_name('.symtab').get_symbol_by_name('example')[0]['st_value']
+            Path(__import__('os').environ['WB_RING_FIXTURE']).write_bytes(cpu.mem_read(addr,1024))
+        print('PASS ring persistence, wrap, corrupt page, auto resume, LoRa and UART, capture authorization, unknown bytes, overflow, stop, disconnect, TTL, 6h boundary across timer wrap, manual shutdown, ticket, authentication level, OTA separation')

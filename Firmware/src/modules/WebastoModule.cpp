@@ -11,6 +11,8 @@
 #ifdef HELTEC_T114
 #include "WBusController.h"
 #include "WBusDebug.h"
+#include "T114Storage.h"
+#include "WBusRing.h"
 #include <nrf_gpio.h>
 #else
 extern void w447Tick();
@@ -36,7 +38,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                     n+=diagnostic->length;
                     memcpy(bytes+32,diagnostic->data,diagnostic->length);
                 }else if(f.command==Info||(readTag(f)&&f.token[2]==1)){
-                    snprintf((char*)bytes+32,24,"R11-%s",optstr(APP_VERSION));n=56;
+                    snprintf((char*)bytes+32,24,"R12-%s",optstr(APP_VERSION));n=56;
                 }
             }
             directReply(bytes,n);
@@ -59,7 +61,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(f.command==Info || (readTag(f) && f.token[2]==1)){
                 auto tail=p->decoded.payload.bytes+sizeof(Report);
                 memset(tail,0,24);
-                snprintf((char*)tail,24,"R11-%s",optstr(APP_VERSION));
+                snprintf((char*)tail,24,"R12-%s",optstr(APP_VERSION));
                 p->decoded.payload.size+=24;
             }
         }
@@ -68,6 +70,9 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             p->decoded.payload.size=sizeof(f)+12;
         }
         LOG_INFO("WB TX op=%u phase=%u result=%u remain=%us",f.command,f.phase,f.outcome,(unsigned)f.remaining);
+#ifdef HELTEC_T114
+        recordRadio(f,false,0,0,reading);
+#endif
         service->sendToMesh(p);
     }
     ProcessMessage handleReceived(const meshtastic_MeshPacket &p) override {
@@ -75,6 +80,9 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             memcmp(p.public_key.bytes,peerKey,32) || p.decoded.payload.size!=sizeof(Frame)) return ProcessMessage::CONTINUE;
         Frame f;
         memcpy(&f,p.decoded.payload.bytes,sizeof(f));
+#ifdef HELTEC_T114
+        if(f.version!=4&&f.command<=DirectOff&&f.valid())recordRadio(f,true,p.rx_rssi,p.rx_snr,nullptr);
+#endif
         if (f.version!=4 && f.command<=DirectOff && f.valid() && (!queued || f.command==Stop || inbox.command==ListenOnBoot)) {
             inbox=f;
             queued=true;
@@ -255,6 +263,44 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
     }
     bool localHeld=false;
     WBusDebug capture;
+    WBusRing<T114Storage> archive;
+    void recordRadio(const Frame &f,bool rx,int16_t rssi,float snr,const Reading *value){
+        if(!archive.active||f.version==4)return;
+        // Never copy the wire token, BLE credentials, peer IDs or raw packet.
+        capture.flush();
+        uint8_t item[24]={f.version,f.command,f.phase,f.outcome,f.temperature,f.duration,f.reserved};
+        memcpy(item+8,&f.remaining,4);
+        memcpy(item+12,&f.transaction,4);
+        if(rx){
+            int16_t quarterDb=int16_t(snr*4);
+            memcpy(item+16,&rssi,2);memcpy(item+18,&quarterDb,2);
+        }else if(value&&f.command==Sample&&f.phase==Result){
+            item[7]=1;memcpy(item+20,value,4);
+        }
+        archive.add(rx?5:6,millis(),item,sizeof item);
+    }
+    void finishArchive(uint32_t now){
+        capture.flush();archive.stop(now);capture.sink=nullptr;capture.reset();
+    }
+    void archivePoll(uint32_t now){
+        archive.poll(now);
+        if(archive.active&&(!directActive()||archive.error))finishArchive(now);
+        if(archive.token&&!ringConnected())archive.token=0;
+        uint8_t cmd[28];
+        if(!ringTake(cmd))return;
+        uint32_t token,from,id;uint64_t wall;
+        memcpy(&token,cmd+4,4);memcpy(&from,cmd+9,4);memcpy(&id,cmd+13,4);memcpy(&wall,cmd+17,8);
+        if(!token)return;
+        if(cmd[8]==2&&!capture.enabled&&wall>=1577836800000ULL&&wall<4102444800000ULL&&archive.start(id,wall,now)){
+            capture.reset();
+            capture.context=&archive;
+            capture.sink=[](void *ctx,uint8_t kind,uint32_t at,const uint8_t *b,unsigned n){
+                static_cast<WBusRing<T114Storage>*>(ctx)->add(kind,at,b,n);
+            };
+            capture.control(WBusDebug::Start,id,now);
+        }else if(cmd[8]==3&&id&&id==archive.active)finishArchive(now);
+        archive.request(token,from);
+    }
     uint32_t resetAt=0;
     struct Port {
         WebastoModule &owner;
@@ -434,9 +480,13 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
     int32_t poll(uint32_t now) {
         directTick();
         bool wasCapturing=capture.enabled;
-        if(capture.session)capture.tick(debugConnected(),now);
+        archivePoll(now);
+        if(archive.active){
+            capture.renewed=now;
+            capture.tick(true,now);
+        }else if(capture.session)capture.tick(debugConnected(),now);
         uint8_t kind;uint32_t id;
-        if(debugTake(&kind,&id)){
+        if(debugTake(&kind,&id)&&!archive.active){
             if(kind==WBusDebug::Start&&capture.session!=id)capture.reset();
             capture.control(kind,id,now);
         }
@@ -470,6 +520,10 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         updatePoll(millis(),held);
         if(controller.idle.done){
             controller.idle.done=false;
+            if(archive.active&&controller.idle.deviation[0]){
+                capture.flush();
+                archive.add(7,millis(),controller.idle.deviation,4);
+            }
             if(idleRequest.transaction)report(idleRequest,controller.idle.value,&controller.idle.sample);
             controller.idle.sample=OneShot{};
             idleRequest=Frame{};
@@ -481,7 +535,8 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                                           query.echo?ReadError::NoSensor:ReadError::NoSensorEcho));
         }
         if(capture.count)capture.drain(debugSend);
-        if(capture.enabled||capture.count)return 15;
+        if(archive.token)archive.transmit(ringSend);
+        if(capture.enabled||capture.count||archive.token)return 15;
         if (!controller.powered()) {
             // LIN activity can latch standby. Pulse EN with TX recessive to re-enter sleep.
             if (digitalRead(rxPin)==LOW && due(resetAt,5000)) {
