@@ -10,12 +10,20 @@ struct Modules {struct {bool enabled;} serial;} moduleConfig;
 constexpr int meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT=1;
 struct USB {bool active;bool dtr(){return active;}operator bool()const{return active;}} Serial;
 #include "AirTopPair.h"
+#include "RecordingSetting.h"
 using namespace webasto;
 #define CHECK(b) if(!(b))return __LINE__
 static void reset(){
     paired=pairLoaded=false;peer=selfId=0;memset(peerKey,0,32);loadPair();
 }
 extern "C" int tests(){
+    RecordingSetting flag;
+    CHECK(!flag.enabled(19)&&!flag.enable(0)&&flag.enable(19));
+    RecordingSetting reboot;
+    CHECK(reboot.enabled(19)&&!reboot.enabled(20)&&reboot.enable(19));
+    InternalFS.bytes[5]^=1;CHECK(!reboot.enabled(19));
+    CHECK(reboot.enable(19)&&flag.enabled(19));
+    CHECK(flag.disable()&&!reboot.enabled(19)&&flag.disable());
     nodeDB=&node;node.id=12;
     config.security.private_key.size=config.security.public_key.size=32;
     config.security.public_key.bytes[0]=6;

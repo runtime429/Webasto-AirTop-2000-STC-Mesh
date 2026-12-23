@@ -23,6 +23,14 @@ template<class Store> struct WBusRing {
     uint32_t next=1,active=0,began=0,since=0;
     uint64_t utc=0;
     bool scanned=false,pending=false,error=false,seal=false;
+    bool viaRadio=false;
+    // Keep an extended uptime for captures longer than one millis() cycle.
+    uint64_t age=0;
+    uint32_t updated=0;
+    void advance(uint32_t now){
+        if(active){age+=uint32_t(now-updated);updated=now;}
+    }
+    uint8_t recordingState()const {return error?3:active?(viaRadio?2:1):0;}
     static uint32_t checksum(const Page &p){
         uint32_t v=~0u;
         auto raw=reinterpret_cast<const uint8_t*>(&p);
@@ -62,6 +70,7 @@ template<class Store> struct WBusRing {
         index[slot]={};pending=true;front^=1;ram[front].entries=0;seal=false;
     }
     void poll(uint32_t now){
+        advance(now);
         if(pending){
             int result=store.result();
             if(result){
@@ -78,7 +87,11 @@ template<class Store> struct WBusRing {
         Page &p=ram[front];
         if(!p.entries){
             memset(&p,0xff,sizeof p);
-            p.signature=magic;p.session=active;p.first=next;p.started=began;p.wall=utc;
+            p.signature=magic;p.session=active;p.first=next;p.started=began;
+            // Top 16 bits count 2^32 ms epochs at the first event on this page.
+            // A buffered UART block may start just before the most recent poll.
+            uint64_t elapsed=age+int32_t(now-updated);
+            p.wall=utc|((elapsed>>32)<<48);
             p.entries=p.used=0;since=now;
         }
         if(p.session!=active||p.used+6+n>sizeof p.bytes||next==UINT32_MAX){error=true;return;}
@@ -87,10 +100,10 @@ template<class Store> struct WBusRing {
         if(n)memcpy(dst+6,bytes,n);
         p.used+=6+n;++p.entries;++next;
     }
-    bool start(uint32_t id,uint64_t wall,uint32_t now){
+    bool start(uint32_t id,uint64_t wall,uint32_t now,bool radio=false){
         mount();poll(now);
         if(!id||!wall||error||active||seal)return false;
-        active=id;utc=wall;began=now;add(1,now,nullptr,0);return !error;
+        viaRadio=radio;age=0;updated=now;active=id;utc=wall;began=now;add(1,now,nullptr,0);return !error;
     }
     void stop(uint32_t now){
         if(!active)return;
@@ -123,7 +136,10 @@ template<class Store> struct WBusRing {
         uint32_t stamp;memcpy(&stamp,b+2,4);
         uint32_t elapsed=stamp-p->started;
         memcpy(out+8,&seq,4);out[12]=b[0];memcpy(out+13,&p->session,4);
-        memcpy(out+17,&stamp,4);memcpy(out+21,&elapsed,4);memcpy(out+25,&p->wall,8);
+        uint32_t firstStamp;memcpy(&firstStamp,p->bytes+2,4);
+        uint64_t wall=p->wall;
+        if(elapsed<firstStamp-p->started && firstStamp-p->started-elapsed>0x80000000u)wall+=1ULL<<48;
+        memcpy(out+17,&stamp,4);memcpy(out+21,&elapsed,4);memcpy(out+25,&wall,8);
         memcpy(out+33,b+6,b[1]);return 33+b[1];
     }
     uint32_t token=0,cursor=0,end=0;

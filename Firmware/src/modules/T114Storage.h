@@ -1,5 +1,5 @@
 #pragma once
-#include <InternalFileSystem.h>
+#include "RecordingSetting.h"
 #include <flash/flash_nrf5x.h>
 #include <atomic>
 
@@ -8,7 +8,7 @@ extern uint8_t __etext[],__data_start__[],__data_end__[],__flash_arduino_start[]
 }
 namespace webasto {
 // Reserved application tail. Neither LittleFS (0xed000) nor the bootloader (0xf4000) is part of it.
-struct T114Storage {
+struct T114Storage : RecordingSetting {
     static constexpr uint32_t base=0xcd000,limit=0xed000;
     static_assert(FLASH_NRF52_PAGE_SIZE==4096&&limit-base==32*4096,"unexpected geometry");
     bool available()const {

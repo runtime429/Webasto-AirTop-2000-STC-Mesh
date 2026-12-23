@@ -22,13 +22,35 @@ final class WBusArchive {
     private boolean connected,waiting,flashError,failed;
     private BufferedWriter file;
     private String current="";
-    WBusArchive(File folder,String peer,WBusCapture display){
+    private final boolean persistent;
+    WBusArchive(File folder,String peer,WBusCapture display){this(folder,peer,display,false);}
+    WBusArchive(File folder,String peer,WBusCapture display,boolean persistent){
+        this.persistent=persistent;
         view=display;dir=folder;
         position=new File(dir,".next-"+peer.replaceAll("[^A-Fa-f0-9]",""));
         view.transition=true;view.message="Prüfe T114-Ringspeicher …";
         try(DataInputStream in=new DataInputStream(new FileInputStream(position))){
             long saved=in.readLong();if(saved>0&&saved<=0xffffffffL)cursor=saved;
         }catch(IOException ignored){}
+    }
+    static boolean csvName(String name){
+        return name!=null&&name.matches("WBus_(?:[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}|ohne_Uhrzeit)_[a-f0-9]{8}\\.csv");
+    }
+    // Snapshot only complete rows already on disk, even while the logger is appending.
+    static void exportRows(RandomAccessFile in,OutputStream out)throws IOException{
+        long end=in.length();
+        while(end>0){
+            in.seek(end-1);
+            if(in.read()=='\n')break;
+            --end;
+        }
+        if(end==0)throw new IOException();
+        in.seek(0);
+        byte[] chunk=new byte[16384];
+        while(end>0){
+            int n=(int)Math.min(chunk.length,end);
+            in.readFully(chunk,0,n);out.write(chunk,0,n);end-=n;
+        }
     }
     static boolean matches(byte[] b){
         return b!=null&&b.length>=27&&b.length<=93&&b[0]=='R'&&b[1]=='G'&&b[2]=='1'&&b[3]=='2';
@@ -59,7 +81,7 @@ final class WBusArchive {
         operation=op;
         token=fresh();count=-1;waiting=true;until=now+2400;
         return ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).put(new byte[]{'R','G','1','2'})
-            .putInt(token).put((byte)op).putInt((int)(failed?total:cursor)).putInt(requestId).putLong(started).array();
+            .putInt(token).put((byte)op).putInt((int)(failed?total:cursor)).putInt(requestId).putLong(started).put((byte)(persistent?13:0)).array();
     }
     private void closeFile()throws IOException{
         BufferedWriter out=file;file=null;current="";view.filename="";
@@ -93,7 +115,7 @@ final class WBusArchive {
     private long lastRow;
     private static String name(String[] list,int n){return n<list.length?list[n]:"Code "+n;}
     private static String radio(ByteBuffer b,boolean rx){
-        String[] commands={"–","Heizen","Stopp","Status","Messwerte","Anpassen","Info","Startmeldung","Update","BT ein","BT aus"};
+        String[] commands={"–","Heizen","Stopp","Status","Messwerte","Anpassen","Info","Startmeldung","Update","BT ein","BT aus","Betriebsstunden","Fehlerspeicher","Aufnahme ein","Aufnahme aus"};
         String[] phases={"–","Anfrage","Rückfrage","Bestätigung","Ergebnis"};
         String[] outcomes={"Ausstehend","Angenommen","Gestoppt","Beschäftigt","Fehler","Inaktiv","Aktiv","Unklar","Nachlauf"};
         int cmd=b.get(34)&255,phase=b.get(35)&255;
@@ -109,8 +131,13 @@ final class WBusArchive {
     private void save(ByteBuffer b,int kind,byte[] packet)throws IOException{
         int id=b.getInt(13);
         long stamp=u32(b,17),delta=u32(b,21),wall=b.getLong(25);
-        if(id==0||wall<1577836800000L||wall>=4102444800000L||delta>21660000L)throw new IOException();
-        String name=String.format(Locale.ROOT,"WBus_%s_%08x.csv",FILE.format(Instant.ofEpochMilli(wall).atZone(zone)),id);
+        delta+=(wall>>>48)<<32;
+        wall&=0x0000ffffffffffffL;
+        // A self-resumed T114 has no trustworthy UTC clock. Preserve relative timing only.
+        boolean relative=wall==1;
+        if(id==0||(!relative&&(wall<1577836800000L||wall>=4102444800000L)))throw new IOException();
+        String origin=relative?"ohne_Uhrzeit":FILE.format(Instant.ofEpochMilli(wall).atZone(zone));
+        String name=String.format(Locale.ROOT,"WBus_%s_%08x.csv",origin,id);
         if(!current.equals(name)){
             closeFile();
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
@@ -138,7 +165,7 @@ final class WBusArchive {
             hex.append(HEX.charAt(v>>4)).append(HEX.charAt(v&15));
         }
         String type=mismatch?"W-Bus 0x89":kind==1?"START":kind==2?"STOP":kind==3?"RX":kind==4?"TX":kind==5?"LoRa RX":"LoRa TX";
-        file.write(TIME.format(Instant.ofEpochMilli(wall+delta).atZone(zone))+";"+delta+";"+stamp+";"+
+        file.write((relative?"":TIME.format(Instant.ofEpochMilli(wall+delta).atZone(zone)))+";"+delta+";"+stamp+";"+
             cursor+";"+type+";"+(mesh||mismatch?"":Integer.toString(packet.length-33))+";"+hex+";"+gap+";"+
             (mesh?radio(b,kind==5):";;;;;;;;;;;;;")+detail+"\n");
         gap=0;lastRow=cursor;if(!mesh&&!mismatch)bytes+=packet.length-33;
@@ -156,6 +183,7 @@ final class WBusArchive {
                 int n=packet[25]&255;
                 if(oldest==0||oldest>offered||offered+n>end||n>12)return;
                 total=end;active=b.getInt(17);flashError=packet[26]!=0;
+                boolean declined=operation==2&&active==0||operation==3&&active!=0;
                 if(!connected||operation!=1||!view.transition){
                     view.recording=view.desired=active!=0;view.transition=false;
                 }
@@ -167,6 +195,7 @@ final class WBusArchive {
                 }
                 count=n;
                 state();
+                if(declined&&!flashError)view.message=active==0?"Aufnahme nicht gestartet":"Stopp fehlgeschlagen · Aufnahme läuft";
             }else{
                 if(failed||count<=0||kind>7||packet.length<33||u32(b,8)!=cursor)return;
                 save(b,kind,packet);
@@ -175,7 +204,7 @@ final class WBusArchive {
             if(count==0||failed){
                 if(!failed&&kind!=0)checkpoint();
                 waiting=false;
-                due=failed?now+5000:cursor<total?now:active!=0?now+350:Long.MAX_VALUE;
+                due=failed?now+5000:cursor<total?now:active!=0?now+350:now+10000;
                 if(active==0&&cursor>=total)closeFile();
                 state();
             }
@@ -192,6 +221,6 @@ final class WBusArchive {
         try{closeFile();}catch(IOException e){failed=true;}
         view.recording=view.transition=view.desired=false;
         view.message=failed?"CSV-Schreibfehler · erneut verbinden":
-            active!=0?"T114 zeichnet bis zum Fensterende weiter":"Ringspeicher getrennt";
+            active!=0?(persistent?"Aufnahme läuft bis zum manuellen Ausschalten":"T114 zeichnet bis zum Fensterende weiter"):"Ringspeicher getrennt";
     }
 }

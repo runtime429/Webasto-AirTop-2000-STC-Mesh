@@ -8,7 +8,8 @@ inline bool due(uint32_t since, uint32_t duration)
 {
     return !Throttle::isWithinTimespanMs(since, duration);
 }
-enum Command : uint8_t { None, Heat, Stop, Status, Sample, Adjust, Info, ListenOnBoot, Update, DirectOn, DirectOff, Hours, Errors };
+enum Command : uint8_t { None, Heat, Stop, Status, Sample, Adjust, Info, ListenOnBoot, Update, DirectOn, DirectOff, Hours, Errors, RecordOn, RecordOff };
+inline bool recorder(uint8_t command){return command==RecordOn||command==RecordOff;}
 enum Phase : uint8_t { Open = 1, Challenge, Confirm, Result };
 enum Outcome : uint8_t { Pending, Accepted, Stopped, Busy, Failure, Idle, Active, Uncertain, Cooling };
 constexpr uint8_t minutes = 40, celsius = 24;
@@ -26,14 +27,24 @@ struct Frame {
                    !reserved && !outcome && !remaining && temperature==celsius && duration==minutes;
         }
         const bool legacy = version == 1 && command <= Status;
-        const bool app = (version == 2 && (command <= Info || command == Update || command == DirectOn || command == DirectOff)) ||
+        const bool app = (version == 2 && (command <= Info || command == Update || command == DirectOn || command == DirectOff || recorder(command))) ||
                          (version == 4 && (command <= Info || command == DirectOff || command==Hours || command==Errors));
         const bool profile = app && (command == Heat || command == Adjust);
         return magic == 0x57 && (legacy || app) && command >= Heat && transaction &&
                (profile ? temperature>=5 && temperature<=35 && duration>=5 && duration<=120 :
                           temperature==celsius && duration==minutes) &&
                !reserved && phase >= Open && phase <= Result &&
-               outcome <= Cooling && (phase == Result || (!outcome && !remaining));
+               // RecordOn confirmation carries phone UTC seconds in the otherwise unused remaining field.
+               (command==RecordOn && phase==Confirm ?
+                    !outcome && remaining>=1577836800u && remaining<4102444800u :
+                    outcome <= Cooling && (phase == Result || (!outcome && !remaining)));
+    }
+    bool radioInput() const {
+        return version!=4 && valid() && (command<=DirectOff || recorder(command));
+    }
+    bool wantsRecorderStatus() const {
+        return version==2 && (command==Sample||command==Status||command==Info) &&
+               token[0]=='R' && token[1]=='5' && token[2]<=1 && !memcmp(token+3,"R13",3);
     }
     bool matches(const Frame &other) const {
         return version==other.version && temperature==other.temperature && duration==other.duration &&

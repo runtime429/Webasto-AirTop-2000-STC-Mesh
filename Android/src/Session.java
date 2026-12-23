@@ -34,8 +34,15 @@ public final class Session extends Service {
     void manage(byte[] b){if(live&&ready&&!wireless&&screen!=null)admin.set(b);}
     final WBusCapture capture=new WBusCapture();
     static java.io.File logDirectory(Context c){return new java.io.File(c.getFilesDir(),"wbus");}
+    volatile int recorderState=-1; // unknown, off, direct, independent LoRa, flash fault
+    boolean radioRecording(){return recorderState==1||recorderState==2;}
     void requestCapture(boolean on){
-        if(!live||!ready||!direct()||UpdateBundle.revision(remote)<11)return;
+        if(!live||!ready||UpdateBundle.revision(remote)<11)return;
+        if(!direct()){
+            if(UpdateBundle.revision(remote)>=13&&recorderState>=0&&recorderState<3&&on!=radioRecording())
+                request(on?RECORD_ON:RECORD_OFF,24,40);
+            return;
+        }
         capture.request(on);refreshView();
     }
     private void traceStatus(){
@@ -105,7 +112,7 @@ public final class Session extends Service {
             line=Alerts.label(result==null?6:result.code)+" · "+mins+" min übrig";
         }
         if(old&&last!=null)line+=" · Stand "+history.timestamp();
-        if(!event&&capture.recording)line=(archive==null?"W-Bus REC · ":"W-Bus + LoRa REC · ")+line;
+        if(!event&&(direct()?capture.recording:radioRecording()))line=(direct()&&archive==null?"W-Bus REC · ":"W-Bus + LoRa REC · ")+line;
         String expanded=line;
         if(heating && result!=null && result.readError!=0)expanded+="\n"+s;
         if(heating && !old && Monitoring.measured(result)){
@@ -190,6 +197,7 @@ public final class Session extends Service {
         return START_NOT_STICKY;
     }
     private synchronized void resetJobs(){
+        recorderState=-1;
         generation++;busy=active=sampling=retryQueued=false;sampleMillis=-1;manual.reset();admin.set(null);
         local=null;rssi=0;loRaPercent=-1;remote=signal="–";next=0;
     }
@@ -225,6 +233,7 @@ public final class Session extends Service {
     synchronized void request(int cmd,int temp,int duration){
         if((cmd==HOURS||cmd==ERRORS)&&!direct())return;
         if(cmd==BT_ON&&direct())return;
+        if((cmd==RECORD_ON||cmd==RECORD_OFF)&&(direct()||UpdateBundle.revision(remote)<13))return;
         if((cmd>=BT_ON)&&(busy||sampling||screen==null||UpdateFlow.verifying()))return;
         if(UpdateFlow.running()||!live||!ready||((cmd==START||cmd==ADJUST)&&(busy||screen==null)))return;
         if(cmd==BT_ON){
@@ -370,7 +379,7 @@ public final class Session extends Service {
             if(task!=null){
                 if(n>=task.deadline){busy=false;update("Auftrag abgelaufen","",null);continue;}
                 if(job!=null&&!job.read()&&task.command!=STOP){busy=false;continue;}
-                if(task.command==BT_ON||task.command==UPDATE)throw new IOException();
+                if(task.recorder()||task.command==BT_ON||task.command==UPDATE)throw new IOException();
                 job=task;repeated=retryQueued=false;
                 sampling=job.command==SAMPLE;
                 sent=n;link.send(job.frame());
@@ -407,7 +416,7 @@ public final class Session extends Service {
                 if(!DirectLease.store(this,ticket,directUntil)){
                     ui.post(()->{if(screen!=null)android.widget.Toast.makeText(screen,"T114-Zugang nur für diese Sitzung verfügbar",android.widget.Toast.LENGTH_LONG).show();});
                 }
-                if(UpdateBundle.revision(remote)>=12)archive=new WBusArchive(logs,ticket.address,capture);
+                if(UpdateBundle.revision(remote)>=12)archive=new WBusArchive(logs,ticket.address,capture,UpdateBundle.revision(remote)>=13);
                 ready=true;openingSample=true;
             }
             if(cmd==SAMPLE&&Monitoring.measured(r))sampleMillis=time-sent;
@@ -504,8 +513,8 @@ public final class Session extends Service {
                         repeated=retryQueued=false;
                         job=task;sampling=task.command==SAMPLE;openingSample=false;
                         sentAt=now();
-                        update(task.command==BT_ON?"T114 Bluetooth wird freigegeben …":task.command==BT_OFF?"T114 Bluetooth wird beendet …":task==updateRequest?"Freigabe für Firmwareupdate …":task.read()?"Aktualisiere …":task.command==STOP?"Stopp angefordert …":"Warte auf Heizbestätigung …","",null);
-                        cable.send(route.toRadio(job.frame()));
+                        update(task.recorder()?"LoRa · warte auf Aufnahmebestätigung …":task.command==BT_ON?"T114 Bluetooth wird freigegeben …":task.command==BT_OFF?"T114 Bluetooth wird beendet …":task==updateRequest?"Freigabe für Firmwareupdate …":task.read()?"Aktualisiere …":task.command==STOP?"Stopp angefordert …":"Warte auf Heizbestätigung …","",null);
+                        cable.send(route.toRadio(job.radioFrame(System.currentTimeMillis())));
                     }else if(job==null && n>=next && !UpdateFlow.running()){
                         repeated=retryQueued;retryQueued=false;
                         int op=UpdateFlow.verifying()?INFO:repeated?SAMPLE:Monitoring.poll(legacyInfo,active,openingSample);
@@ -517,10 +526,15 @@ public final class Session extends Service {
                             if(!active)update("Fühlertemperatur wird abgefragt …","",null);
                         }
                         sentAt=now();
-                        cable.send(route.toRadio(job.frame()));
+                        cable.send(route.toRadio(job.radioFrame(System.currentTimeMillis())));
                     }
                     if(job!=null&&n>=job.deadline){
                         monitor.radioTimeout(job.command);
+                        if(job.read()||job.recorder())recorderState=-1;
+                        if(job.recorder()){
+                            job=null;busy=false;next=0;
+                            update("Aufnahme unbestätigt · Status wird geprüft","",null);continue;
+                        }
                         if(job==updateRequest){updateLost();job=null;next=0;continue;}
                         if(job.command==BT_ON||job.command==BT_OFF){
                             job=null;busy=false;next=0;update("T114-Bluetooth unbestätigt · Verbindung prüfen","",null);continue;
@@ -534,7 +548,7 @@ public final class Session extends Service {
                     }
                     if(job!=null&&job.confirm(n)){
                         if(!live||!ready||usbSwitch||usbDrop||now()>=job.deadline||(!wireless&&(!usb.getDeviceList().containsKey(device)||!usb.hasPermission(d))))break;
-                        cable.send(route.toRadio(job.frame()));
+                        cable.send(route.toRadio(job.radioFrame(System.currentTimeMillis())));
                     }
                 }
                 int len=cable.read(buffer);
@@ -571,6 +585,14 @@ public final class Session extends Service {
                     if(job==null||payload==null)continue;
                     long arrived=now();
                     Result r=job.receive(payload,arrived);if(r==null)continue;
+                    if(r.recorderState>=0)recorderState=r.recorderState;
+                    if(job.recorder()){
+                        // A recorder ACK never changes heater status, profile or alarm state.
+                        recorderState=r.code==1?2:r.code==2?0:r.code==4?3:-1;
+                        String text=r.code==1?"T114 zeichnet auf · bis zum manuellen Ausschalten":r.code==2?"Aufnahme beendet":
+                                    r.code==4?"T114 · Flashfehler":"Aufnahme belegt · Status wird geprüft";
+                        job=null;busy=false;next=0;update(text,"",null);continue;
+                    }
                     if(job==updateRequest){
                         boolean target=job.command==UPDATE;
                         updateRequest=null;job=null;next=0;busy=sampling=false;

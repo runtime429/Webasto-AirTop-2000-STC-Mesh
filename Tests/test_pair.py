@@ -26,4 +26,4 @@ for role in ['HELTEC_T114','SEEED_XIAO_NRF52840_KIT']:
             assert cpu.reg_read(UC_ARM_REG_PC)==0xe0000
             rc=cpu.reg_read(UC_ARM_REG_R0)
             assert rc==0,(role, 'failed line',rc)
-            print('PASS',role,'USB, pairing, reboot, conflicts, changed identity and damaged storage')
+            print('PASS',role,'recording flag, USB, pairing, reboot, conflicts, changed identity and damaged storage')

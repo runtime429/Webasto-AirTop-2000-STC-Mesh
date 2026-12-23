@@ -464,6 +464,28 @@ extern "C" int tests(unsigned id){
         req.command=DirectOn;CHECK(!req.valid());req.version=2;CHECK(req.valid());
         break;
     }
+    case 96:{
+        Frame req;req.command=RecordOn;req.version=2;req.transaction=5;
+        CHECK(req.radioInput()&&!directRead(req));
+        req.version=4;CHECK(!req.valid()&&!req.radioInput());
+        req.version=1;CHECK(!req.valid());req.version=2;
+        req.phase=Challenge;req.token[0]=42;
+        Gate log;log.pending=req;log.live=true;log.issued=now;
+        req.phase=Confirm;CHECK(!req.radioInput());
+        req.remaining=4102444800u;CHECK(!req.radioInput());
+        req.remaining=1797711111u;CHECK(req.radioInput());
+        req.token[1]=7;CHECK(!log.consume(req));req.token[1]=0;
+        CHECK(log.consume(req)&&!log.consume(req));
+        req.command=RecordOff;CHECK(!req.radioInput());req.remaining=0;CHECK(req.radioInput());
+        req.command=Heat;req.remaining=1797711111u;CHECK(!req.radioInput());
+        req.remaining=0;req.command=Hours;CHECK(!req.radioInput());
+        req.command=Status;req.phase=Open;req.token[0]='R';req.token[1]='5';
+        CHECK(!req.wantsRecorderStatus());memcpy(req.token+3,"R13",3);
+        CHECK(req.wantsRecorderStatus()&&directRead(req));
+        req.version=4;CHECK(!req.wantsRecorderStatus());
+        CHECK(!b.writes&&!b.powerOn);
+        break;
+    }
     default: return -1;
     }
     return 0;

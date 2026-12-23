@@ -6,7 +6,7 @@ import java.security.SecureRandom;
 
 // Subset of Meshtastic 2.7.26 mesh.proto used by the paired USB client.
 final class Wire {
-    static final int START=1, STOP=2, STATUS=3, SAMPLE=4, ADJUST=5, INFO=6, UPDATE=8, BT_ON=9, BT_OFF=10, HOURS=11, ERRORS=12;
+    static final int START=1, STOP=2, STATUS=3, SAMPLE=4, ADJUST=5, INFO=6, UPDATE=8, BT_ON=9, BT_OFF=10, HOURS=11, ERRORS=12, RECORD_ON=13, RECORD_OFF=14;
     static final SecureRandom rng=new SecureRandom();
     static int id(){int n;do{n=rng.nextInt();}while(n==0);return n;}
     static class PB extends ByteArrayOutputStream {
@@ -85,7 +85,7 @@ final class Wire {
             this(cmd,t,m,now,false);
         }
         Job(int cmd,int t,int m,long now,boolean version){
-            if(cmd<1||cmd==7||cmd>ERRORS||t<5||t>35||m<5||m>120)throw new IllegalArgumentException();
+            if(cmd<1||cmd==7||cmd>RECORD_OFF||t<5||t>35||m<5||m>120)throw new IllegalArgumentException();
             boolean heat=cmd==START||cmd==ADJUST;
             command=cmd;temp=heat?t:24;minutes=heat?m:40;deadline=now+18000;
             withVersion=cmd==INFO||(version&&read());
@@ -97,6 +97,20 @@ final class Wire {
         }
         boolean diagnostic(){return command==HOURS||command==ERRORS;}
         boolean read(){return diagnostic()||command==SAMPLE||command==STATUS||command==INFO;}
+        boolean recorder(){return command==RECORD_ON||command==RECORD_OFF;}
+        private boolean statusRequested;
+        byte[] radioFrame(long utcMillis){
+            if(phase==1&&read()&&!diagnostic()){
+                statusRequested=true;
+                token[3]='R';token[4]='1';token[5]='3';
+            }
+            byte[] data=frame();
+            if(command==RECORD_ON&&phase==3){
+                if(utcMillis<1577836800000L||utcMillis>=4102444800000L)throw new IllegalArgumentException();
+                ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).putInt(24,(int)(utcMillis/1000));
+            }
+            return data;
+        }
         byte[] frame(){
             return ByteBuffer.allocate(28).order(ByteOrder.LITTLE_ENDIAN).put((byte)87).put((byte)2)
                 .put((byte)phase).put((byte)command).putInt(nonce).put(token).put((byte)0)
@@ -107,7 +121,7 @@ final class Wire {
             phase=3;deadline=now+(command==SAMPLE?40000:read()?21000:49000);return true;
         }
         Result receive(byte[] p,long now){
-            if(p==null||now>=deadline||p.length<28||p.length>91||(!diagnostic()&&p.length!=28&&p.length!=32&&p.length!=56&&p.length!=40))return null;
+            if(p==null||now>=deadline||p.length<28||p.length>91||(!diagnostic()&&p.length!=28&&p.length!=32&&p.length!=56&&p.length!=40&&p.length!=33&&p.length!=57))return null;
             ByteBuffer b=ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
             if(b.get()!=87||b.get()!=2)return null;
             int incoming=b.get()&255;
@@ -145,10 +159,15 @@ final class Wire {
                 ticket.pin=pin;ticket.address=address;ticket.proof=tok;phase=4;return ticket;
             }
             boolean version=command==INFO||(direct&&withVersion);
-            if((!direct&&phase!=3)||!Arrays.equals(tok,token)||code==0||p.length!=(version?56:read()?32:28))return null;
+            int size=version?56:read()?32:28;
+            boolean extended=direct&&statusRequested&&p.length==size+1;
+            if((!direct&&phase!=3)||!Arrays.equals(tok,token)||code==0||(!extended&&p.length!=size))return null;
+            if(extended&&(p[size]&255)>3)return null;
+            if(recorder()&&(remaining!=0||(code!=3&&code!=4&&code!=(command==RECORD_ON?1:2))))return null;
             if(direct&&(code==1||code==2||code==4||(code!=6&&remaining!=0)))return null;
             Result r=new Result(code,t,m,reason,remaining);
-            if(version)r.firmware=Local.version(p,32);
+            if(extended)r.recorderState=p[size]&255;
+            if(version)r.firmware=Local.version(extended?Arrays.copyOf(p,size):p,32);
             if(command==SAMPLE && (code==6 || (code==5&&remaining==0))){
                 int raw=b.get()&255,fl=b.get()&255,mv=b.getShort()&65535;
                 if(raw>=10&&raw<=135&&mv>=6000&&mv<=18000){r.temp=raw-50;r.mv=mv;r.flame=fl<=1?fl:-1;}
@@ -159,7 +178,7 @@ final class Wire {
     }
     static class Result {
         final int code,target,duration,reason,left;
-        int temp,mv,flame=-1,readError;
+        int temp,mv,flame=-1,readError,recorderState=-1;
         String firmware,pin,address;byte[] proof,diagnostic;
         Result(int c,int t,int d,int r,int l){code=c;target=t;duration=d;reason=r;left=l;}
         boolean active(){return code==6||code==1;}

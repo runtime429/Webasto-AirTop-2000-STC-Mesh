@@ -43,7 +43,7 @@ public final class Home extends Activity {
             if(a==null||!a.isEnabled()){Toast.makeText(this,"Bitte Bluetooth einschalten",Toast.LENGTH_LONG).show();return;}
         }
         new AlertDialog.Builder(this).setTitle(on?"T114 Bluetooth beenden?":DirectLease.present(this)?"Mit T114 erneut verbinden?":"T114 Bluetooth für 6 Stunden aktivieren?")
-            .setMessage(on?"Der Heizzyklus läuft weiter. Die App versucht, den XIAO wieder zu verbinden.":
+            .setMessage(on?(UpdateBundle.revision(s.remote)>=13&&s.capture.recording?"Die Aufnahme läuft weiter, bis du sie ausschaltest. Die App versucht, den XIAO wieder zu verbinden.":"Der Heizzyklus läuft weiter. Die App versucht, den XIAO wieder zu verbinden."):
                 DirectLease.present(this)?"Das bestehende Zeitfenster läuft weiter.":
                 "Den XIAO bis zur Bestätigung „T114 direkt“ eingeschaltet lassen. Danach genügt die Nähe zum T114. Das Fenster endet automatisch nach sechs Stunden.")
             .setNegativeButton("Abbrechen",null).setPositiveButton(on?"Beenden":"Aktivieren",(dialog,id)->{
@@ -266,14 +266,17 @@ public final class Home extends Activity {
             Session s=Session.current;
             if(s==null)return;
             boolean requested=debugSwitch.isChecked();
-            debugSwitch.setChecked(s.capture.desired);
+            boolean radio=!s.direct();
+            debugSwitch.setChecked(radio?s.radioRecording():s.capture.desired);
             if(!requested){s.requestCapture(false);return;}
             boolean ring=UpdateBundle.revision(s.remote)>=12;
             new AlertDialog.Builder(this).setTitle(ring?"W-Bus und LoRa aufzeichnen?":"W-Bus aufzeichnen?")
-                .setMessage(ring?"Der T114 speichert W-Bus und LoRa-Heizbefehle in einem 128-KiB-Ringspeicher. Alte Daten werden überschrieben. Die Aufnahme läuft auch nach dem Trennen bis zum Ende der Bluetooth-Freigabe weiter. Der Busadapter bleibt wach. Beim direkten Verbinden holt die App neue Daten automatisch als CSV ab.":
+                .setMessage(radio?"Der XIAO startet die Aufnahme über LoRa. Sie läuft ohne Bluetooth und nach einem Neustart weiter, bis du sie ausschaltest. Der Busadapter bleibt wach und verbraucht Strom. Alte Daten werden überschrieben. Zum Download später T114 BT aktivieren.":
+                    UpdateBundle.revision(s.remote)>=13?"Der T114 zeichnet bis zum manuellen Ausschalten auf, auch nach Bluetooth-Abbruch und Neustart. Der Busadapter bleibt wach und verbraucht Strom. Alte Daten werden überschrieben. Die App holt neue Einträge bei direkter Verbindung als CSV ab.":
+                    ring?"Der T114 speichert W-Bus und LoRa-Heizbefehle in einem 128-KiB-Ringspeicher. Alte Daten werden überschrieben. Die Aufnahme läuft auch nach dem Trennen bis zum Ende der Bluetooth-Freigabe weiter. Der Busadapter bleibt wach. Beim direkten Verbinden holt die App neue Daten automatisch als CSV ab.":
                     "Alle empfangenen Bytes und eigenen Sendungen werden mit Zeitstempel in einer CSV auf diesem Handy gespeichert. Der Busadapter bleibt wach. Die Aufnahme läuft auch bei gesperrtem Bildschirm und endet beim Trennen. Die Heizung bleibt bedienbar.")
                 .setNegativeButton("Abbrechen",null).setPositiveButton("Aufzeichnen",(d,w)->{
-                    if(s==Session.current)s.requestCapture(true);
+                    if(s==Session.current&&radio!=s.direct())s.requestCapture(true);
                 }).show();
         });
         add(debugSwitch,8);
@@ -522,13 +525,17 @@ public final class Home extends Activity {
         Local.State info=s==null?null:s.local;
         boolean direct=s!=null&&s.direct();
         boolean can=linked&&!s.busy&&!s.sampling&&!UpdateFlow.running()&&!UpdateFlow.verifying();
-        debugSwitch.setVisibility(direct?View.VISIBLE:View.GONE);
+        boolean radio=linked&&!direct&&UpdateBundle.revision(s.remote)>=13;
         boolean supported=direct&&linked&&UpdateBundle.revision(s.remote)>=11;
-        debugSwitch.setText(supported&&UpdateBundle.revision(s.remote)>=12?"W-Bus + LoRa · Debug":"W-Bus-Debug");
-        debugSwitch.setChecked(direct&&s.capture.desired);
-        debugSwitch.setEnabled(supported&&!s.capture.transition);
-        debugStatus.setVisibility(direct?View.VISIBLE:View.GONE);
-        debugStatus.setText(!supported?"Benötigt T114 direkt mit R11 oder neuer":
+        debugSwitch.setVisibility(direct||radio?View.VISIBLE:View.GONE);
+        debugSwitch.setText(radio?"W-Bus + LoRa · Aufnahme":supported&&UpdateBundle.revision(s.remote)>=12?"W-Bus + LoRa · Debug":"W-Bus-Debug");
+        debugSwitch.setChecked(radio?s.radioRecording():direct&&s.capture.desired);
+        debugSwitch.setEnabled(radio?can&&s.recorderState>=0&&s.recorderState<3:supported&&!s.capture.transition);
+        debugStatus.setVisibility(direct||radio?View.VISIBLE:View.GONE);
+        debugStatus.setText(radio?(s.radioRecording()?"T114 zeichnet auf · bis zum manuellen Ausschalten":
+            s.recorderState==3?"T114 · Flashfehler":s.recorderState<0?"Aufnahmestatus ausstehend":
+            "Ohne Zeitlimit · Download über T114 BT"):
+            !supported?"Benötigt T114 direkt mit R11 oder neuer":
             s.capture.message.isEmpty()?"CSV pro Sitzung · auch bei gesperrtem Bildschirm":s.capture.message);
         recordings.setEnabled(!UpdateFlow.running());
         t114Switch.setChecked(direct);

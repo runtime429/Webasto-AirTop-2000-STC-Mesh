@@ -25,6 +25,6 @@ if (!$Packages) {
 }
 & java -cp $Build de.vito.fernwaerme.SerialTest "$Packages/w447.ota" "$android/assets/update.der"
 if($LASTEXITCODE -ne 0){throw 'USB test failed'}
-& java -cp $Build de.vito.fernwaerme.UpdateTest "$Packages/w447.ota" "$android/assets/update.der" "$Packages/Firmware/T114-WBus-Fahrzeug-R12-ota.zip" "$Packages/Firmware/XIAO-Sender-R12-ota.zip"
+& java -cp $Build de.vito.fernwaerme.UpdateTest "$Packages/w447.ota" "$android/assets/update.der" "$Packages/Firmware/T114-WBus-Fahrzeug-R13-ota.zip" "$Packages/Firmware/XIAO-Sender-R13-ota.zip"
 if($LASTEXITCODE -ne 0){throw 'Pakettest fehlgeschlagen'}
 if ((Test-Path "$android/assets/w447.ota") -and (Get-FileHash "$Packages/w447.ota").Hash -ne (Get-FileHash "$android/assets/w447.ota").Hash){throw 'Dateien weichen ab'}

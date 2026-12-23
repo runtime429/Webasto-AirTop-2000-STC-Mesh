@@ -9,7 +9,7 @@ import java.util.*;
 
 final class BusFiles {
     private static boolean valid(String name){
-        return name!=null&&name.matches("WBus_[0-9_-]+_[a-f0-9]{8}\\.csv");
+        return WBusArchive.csvName(name);
     }
     private static boolean open(String name){
         Session s=Session.current;
@@ -19,41 +19,42 @@ final class BusFiles {
         File[] files=Session.logDirectory(h).listFiles(f->valid(f.getName())&&f.isFile());
         if(files==null||files.length==0){
             new AlertDialog.Builder(h).setTitle("W-Bus- und LoRa-Mitschnitte")
-                .setMessage("Noch keine Aufnahme. Den T114 direkt verbinden und Debug einschalten. Die CSV-Dateien bleiben im privaten App-Speicher. Vor einer Deinstallation die gewünschten Dateien exportieren.")
+                .setMessage("Noch keine CSV auf diesem Handy. Für den Download den T114 direkt über Bluetooth verbinden. Die CSV-Dateien bleiben im privaten App-Speicher. Vor einer Deinstallation die gewünschten Dateien exportieren.")
                 .setPositiveButton("Schließen",null).show();
             return;
         }
-        Arrays.sort(files,(a,b)->b.getName().compareTo(a.getName()));
+        Arrays.sort(files,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
         String[] labels=new String[files.length];
         for(int i=0;i<files.length;i++){
             File f=files[i];String name=f.getName();
-            labels[i]=name.substring(5,15)+"   "+name.substring(16,24).replace('-',':')+
+            String label=name.startsWith("WBus_ohne_Uhrzeit_")?"Ohne Uhrzeit · "+name.substring(name.length()-12,name.length()-4):
+                name.substring(5,15)+"   "+name.substring(16,24).replace('-',':');
+            labels[i]=label+
                 "   ·   "+(open(name)?"REC":(f.length()+1023)/1024+" KB");
         }
         new AlertDialog.Builder(h).setTitle("W-Bus- und LoRa-Mitschnitte · "+files.length)
             .setItems(labels,(d,i)->{
                 File f=files[i];String name=f.getName();
-                if(open(name)){Toast.makeText(h,"Bitte zuerst die Aufnahme beenden",Toast.LENGTH_LONG).show();return;}
-                new AlertDialog.Builder(h).setTitle("CSV-Datei").setMessage(name+"\n\nIm privaten App-Speicher auf diesem Handy gespeichert.")
-                    .setPositiveButton("Speichern unter …",(box,w)->h.exportLog(name))
-                    .setNeutralButton("Löschen",(box,w)->new AlertDialog.Builder(h).setTitle("Datei endgültig löschen?")
+                AlertDialog.Builder dialog=new AlertDialog.Builder(h).setTitle("CSV-Datei")
+                    .setMessage(name+"\n\n"+(open(name)?"Exportiert den bisher gespeicherten Stand. Die Aufnahme läuft weiter.":"Im privaten App-Speicher auf diesem Handy gespeichert."))
+                    .setPositiveButton("Speichern unter …",(box,w)->h.exportLog(name));
+                if(!open(name))dialog.setNeutralButton("Löschen",(box,w)->new AlertDialog.Builder(h).setTitle("Datei endgültig löschen?")
                         .setMessage(name).setNegativeButton("Abbrechen",null).setPositiveButton("Löschen",(ask,y)->{
                             if(!open(name)&&f.delete())list(h);
                             else Toast.makeText(h,"Löschen fehlgeschlagen",Toast.LENGTH_LONG).show();
-                        }).show())
-                    .setNegativeButton("Schließen",null).show();
+                        }).show());
+                dialog.setNegativeButton("Schließen",null).show();
             }).setNegativeButton("Schließen",null).show();
     }
     static void export(Home home,String name,Uri uri){
-        if(!valid(name)||open(name)||!"content".equals(uri.getScheme()))return;
+        if(!valid(name)||!"content".equals(uri.getScheme()))return;
         Context c=home.getApplicationContext();
         new Thread(()->{
             boolean ok=false;
-            try(InputStream in=new FileInputStream(new File(Session.logDirectory(c),name));
+            try(RandomAccessFile in=new RandomAccessFile(new File(Session.logDirectory(c),name),"r");
                 OutputStream out=c.getContentResolver().openOutputStream(uri,"wt")){
                 if(out==null)throw new IOException();
-                byte[] b=new byte[16384];int n;
-                while((n=in.read(b))!=-1)out.write(b,0,n);
+                WBusArchive.exportRows(in,out);
                 out.flush();ok=true;
             }catch(IOException|RuntimeException ex){ok=false;}
             String result=ok?"CSV exportiert":"Export fehlgeschlagen · Original bleibt gespeichert";

@@ -49,11 +49,17 @@ struct Radio {
     void setTxPower(int){}
 } Bluefruit;
 '''
+module=(src/'../../modules/WebastoModule.cpp').read_text(encoding='utf-8')
+recording=module[module.index('    bool restoreChecked='):module.index('    uint32_t resetAt=')]
 tests=r'''
 #define CHECK(x) if(!(x))return __LINE__
 
 alignas(8) static uint8_t flash[32][4096];
+static unsigned savedPeer=0;
 struct Store {
+    bool enable(uint32_t p){savedPeer=p;return true;}
+    bool enabled(uint32_t p){return savedPeer==p;}
+    bool disable(){savedPeer=0;return true;}
     int ready=0;
     bool available(){return true;}
     const void *read(unsigned slot)const{return flash[slot];}
@@ -64,6 +70,16 @@ struct Store {
     int result(){int r=ready;ready=0;return r;}
 };
 using Ring=webasto::WBusRing<Store>;
+using webasto::WBusDebug;
+using webasto::WBusRing;
+using T114Storage=Store;
+struct HardwareRNG { static bool fill(uint8_t *p,unsigned n){memset(p,21,n);return true;} };
+struct Receiver {
+    uint32_t peer=77;
+    WBusDebug capture;
+    Ring archive;
+    // PRODUCTION_RECORDING
+};
 extern "C" { uint8_t example[1024]; }
 static unsigned pos;
 bool stream(const uint8_t *p,unsigned n){
@@ -116,18 +132,22 @@ extern "C" int tests(){
     packet[0]=0;incoming(0,nullptr,packet,40);CHECK(!ringTake(frame));
     packet[0]=42;incoming(0,nullptr,packet,40);CHECK(ringConnected()&&ringTake(frame)&&frame[8]==1);
     debugDisconnect(0);CHECK(!ringConnected());
-    Ring a;CHECK(a.start(55,1797711111000ULL,0xfffffff0));
+    Ring a;CHECK(a.start(55,1797711111000ULL,0xfffffff0,true));
+    CHECK(!ringConnected()&&a.recordingState()==2);
+    CHECK(!directTake(frame));
+    CHECK(!a.start(56,1797711111001ULL,0,true)&&a.active==55);
     uint8_t raw[60]={0,255,1},mesh[24]={2,1,1,0,24,40};
     mesh[16]=156;mesh[17]=255;mesh[18]=8;
     a.add(3,10,raw,3);a.add(5,20,mesh,24);
     a.add(4,30,raw,3);a.add(6,40,mesh,24);
     CHECK(a.active==55&&a.next==6);
+    CHECK(a.began==0xfffffff0);
     a.request(42,0);
     a.transmit([](const uint8_t*,unsigned){return false;});CHECK(a.status&&a.cursor==1);
     while(a.token)a.transmit(stream);
     // Loss of the BLE link does not end capture, and the next request resumes.
     uint8_t mismatch[]={3,6,0x2a,0x2b};a.add(7,55,mismatch,4);a.stop(60);a.poll(61);
-    CHECK(!a.active&&a.next==8&&a.oldest()==1);
+    CHECK(!a.active&&a.next==8&&a.oldest()==1&&a.recordingState()==0);
     Ring reboot;reboot.mount();CHECK(reboot.next==8&&reboot.oldest()==1);
     reboot.request(43,6);while(reboot.token)reboot.transmit(stream);
     for(unsigned n=0;n<40;n++){
@@ -141,6 +161,7 @@ extern "C" int tests(){
     flash[8][33]^=8;
     Ring lost;lost.mount();CHECK(lost.next==125&&!lost.locate(127));
     CHECK(lost.start(777,1797711111000ULL,0));
+    CHECK(lost.recordingState()==1);
     lost.poll(119999);CHECK(!lost.pending);
     lost.poll(120000);CHECK(lost.pending);lost.poll(120001);CHECK(!lost.pending);
     for(int i=0;i<180;i++){lost.add(3,120002+i,raw,60);lost.poll(120002+i);}
@@ -149,6 +170,35 @@ extern "C" int tests(){
     clockMs+=21599999u;directTick();CHECK(directActive()&&!Bluefruit.closed);
     ++clockMs;directTick();CHECK(!directActive()&&Bluefruit.closed&&Bluefruit.Advertising.stopped);
     CHECK(!expected[0]);incoming(0,nullptr,packet,40);CHECK(!directTake(frame));
+    CHECK(lost.start(778,1797711111000ULL,0,true));
+    CHECK(!directActive()&&lost.recordingState()==2);
+    lost.poll(21600001);lost.poll(21600002);
+    CHECK(lost.active==778&&!directActive());
+    lost.poll(0xfffffff0);lost.add(3,0xfffffff0,raw,3);
+    lost.poll(10);lost.add(3,10,raw,3);lost.poll(12);
+    uint8_t encoded[96];CHECK(lost.encode(lost.next-1,encoded)==36);
+    uint64_t wall;memcpy(&wall,encoded+25,8);
+    CHECK(wall==((1ULL<<48)|1797711111000ULL)&&encoded[21]==10);
+    lost.stop(15);lost.poll(16);
+    CHECK(!lost.active&&!lost.error&&!directActive());
+    // Exercise the same start, BLE polling, power recovery and stop functions as the board.
+    Receiver remote;
+    remote.archivePoll(1);CHECK(!remote.archive.active);
+    CHECK(remote.beginArchive(789,1797711111000ULL,2,true));
+    remote.archivePoll(21600003);remote.archivePoll(21600004);
+    CHECK(!directActive()&&remote.capture.enabled&&savedPeer==77&&remote.archive.active==789);
+    CHECK(!remote.beginArchive(790,1797711111000ULL,21600005,true));
+    Receiver restarted;
+    restarted.archivePoll(1);
+    CHECK(restarted.capture.enabled&&restarted.archive.active&&restarted.archive.utc==1);
+    restarted.capture.receive(0x24,11);restarted.archivePoll(43200000);
+    CHECK(restarted.archive.active&&restarted.stopArchive(43200001));
+    CHECK(!savedPeer&&!restarted.capture.enabled&&!restarted.archive.active);
+    Receiver stopped;
+    stopped.archivePoll(1);CHECK(!stopped.archive.active&&!stopped.capture.enabled);
+    CHECK(stopped.beginArchive(791,1797711111000ULL,2,false));
+    stopped.archivePoll(21600003);
+    CHECK(stopped.capture.enabled&&stopped.archive.active==791&&stopped.stopArchive(21600004));
     w447ota::open=controlMode=true;opened=clockMs;
     directEnd();clockMs+=502;directTick();CHECK(!directActive()&&!w447ota::open);
     w447ota::open=true;opened=clockMs;CHECK(!directActive()&&otaAlive());
@@ -159,7 +209,7 @@ extern "C" int tests(){
 with TemporaryDirectory() as tmp:
     source=Path(tmp)/'lease.cpp'
     target=source.with_suffix('.elf')
-    source.write_text(stub+body+tests,encoding='utf-8')
+    source.write_text(stub+body+tests.replace('// PRODUCTION_RECORDING',recording),encoding='utf-8')
     sp.run(['arm-none-eabi-g++','-mcpu=cortex-m4','-mthumb','-Os','-std=c++17',
             '-DHELTEC_T114','-fno-exceptions','-fno-rtti','-nostartfiles','-Wl,-Ttext=0x10000',
             '-Wl,-e,tests','-I'+str(src),str(source),'-o',str(target)],check=True)
@@ -179,4 +229,4 @@ with TemporaryDirectory() as tmp:
         if __import__('os').environ.get('WB_RING_FIXTURE'):
             addr=elf.get_section_by_name('.symtab').get_symbol_by_name('example')[0]['st_value']
             Path(__import__('os').environ['WB_RING_FIXTURE']).write_bytes(cpu.mem_read(addr,1024))
-        print('PASS ring persistence, wrap, corrupt page, auto resume, LoRa and UART, capture authorization, unknown bytes, overflow, stop, disconnect, TTL, 6h boundary across timer wrap, manual shutdown, ticket, authentication level, OTA separation')
+        print('PASS persistent recording, manual stop, restart, ring persistence, wrap, corrupt page, auto resume, LoRa and UART, capture authorization, unknown bytes, overflow, stop, disconnect, TTL, 6h boundary across timer wrap, manual shutdown, ticket, authentication level, OTA separation')

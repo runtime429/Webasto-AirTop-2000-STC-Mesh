@@ -38,7 +38,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                     n+=diagnostic->length;
                     memcpy(bytes+32,diagnostic->data,diagnostic->length);
                 }else if(f.command==Info||(readTag(f)&&f.token[2]==1)){
-                    snprintf((char*)bytes+32,24,"R12-%s",optstr(APP_VERSION));n=56;
+                    snprintf((char*)bytes+32,24,"R13-%s",optstr(APP_VERSION));n=56;
                 }
             }
             directReply(bytes,n);
@@ -61,10 +61,15 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(f.command==Info || (readTag(f) && f.token[2]==1)){
                 auto tail=p->decoded.payload.bytes+sizeof(Report);
                 memset(tail,0,24);
-                snprintf((char*)tail,24,"R12-%s",optstr(APP_VERSION));
+                snprintf((char*)tail,24,"R13-%s",optstr(APP_VERSION));
                 p->decoded.payload.size+=24;
             }
         }
+#ifdef HELTEC_T114
+        // Explicit opt-in keeps R12 clients and Bluetooth reports byte-compatible.
+        if(reading && f.phase==Result && f.wantsRecorderStatus())
+            p->decoded.payload.bytes[p->decoded.payload.size++]=archive.recordingState();
+#endif
         if((f.command==Update || f.command==DirectOn) && f.phase==Result && f.outcome==Accepted) {
             if(!otaTicket(p->decoded.payload.bytes+sizeof(f)))return;
             p->decoded.payload.size=sizeof(f)+12;
@@ -81,9 +86,9 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         Frame f;
         memcpy(&f,p.decoded.payload.bytes,sizeof(f));
 #ifdef HELTEC_T114
-        if(f.version!=4&&f.command<=DirectOff&&f.valid())recordRadio(f,true,p.rx_rssi,p.rx_snr,nullptr);
+        if(f.radioInput())recordRadio(f,true,p.rx_rssi,p.rx_snr,nullptr);
 #endif
-        if (f.version!=4 && f.command<=DirectOff && f.valid() && (!queued || f.command==Stop || inbox.command==ListenOnBoot)) {
+        if (f.radioInput() && (!queued || f.command==Stop || inbox.command==ListenOnBoot)) {
             inbox=f;
             queued=true;
         }
@@ -218,7 +223,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
     }
 #else
     static constexpr int txPin=28, rxPin=30, enablePin=29, stopPin=31;
-    Gate gate{}, reader{};
+    Gate gate{}, reader{}, recordGate{};
     ReadWindow reads{};
     StartupWindow startups{};
     OneShot query{};
@@ -279,26 +284,50 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         }
         archive.add(rx?5:6,millis(),item,sizeof item);
     }
+    bool restoreChecked=false;
+    bool stopArchive(uint32_t now){
+        if(!archive.store.disable())return false;
+        if(archive.active)finishArchive(now);
+        return true;
+    }
     void finishArchive(uint32_t now){
         capture.flush();archive.stop(now);capture.sink=nullptr;capture.reset();
     }
+    bool beginArchive(uint32_t id,uint64_t wall,uint32_t now,bool radio,bool restore=false){
+        if(capture.enabled||(!restore&&(wall<1577836800000ULL||wall>=4102444800000ULL))||
+           !archive.start(id,wall,now,radio))return false;
+        if(!restore&&!archive.store.enable(peer)){
+            archive.stop(now);return false;
+        }
+        capture.reset();
+        capture.context=&archive;
+        capture.sink=[](void *ctx,uint8_t kind,uint32_t at,const uint8_t *b,unsigned n){
+            static_cast<WBusRing<T114Storage>*>(ctx)->add(kind,at,b,n);
+        };
+        capture.control(WBusDebug::Start,id,now);
+        return true;
+    }
     void archivePoll(uint32_t now){
         archive.poll(now);
-        if(archive.active&&(!directActive()||archive.error))finishArchive(now);
+        if(!restoreChecked){
+            restoreChecked=true;
+            if(archive.store.enabled(peer)){
+                // No trusted UTC at boot. Start a new relative-time segment.
+                uint32_t id=0;
+                if(!HardwareRNG::fill((uint8_t*)&id,4)||!id){archive.mount();id=archive.next;}
+                if(!beginArchive(id,1,now,true,true))archive.error=true;
+            }
+        }
+        if(archive.active&&archive.error)finishArchive(now);
         if(archive.token&&!ringConnected())archive.token=0;
         uint8_t cmd[28];
         if(!ringTake(cmd))return;
         uint32_t token,from,id;uint64_t wall;
         memcpy(&token,cmd+4,4);memcpy(&from,cmd+9,4);memcpy(&id,cmd+13,4);memcpy(&wall,cmd+17,8);
         if(!token)return;
-        if(cmd[8]==2&&!capture.enabled&&wall>=1577836800000ULL&&wall<4102444800000ULL&&archive.start(id,wall,now)){
-            capture.reset();
-            capture.context=&archive;
-            capture.sink=[](void *ctx,uint8_t kind,uint32_t at,const uint8_t *b,unsigned n){
-                static_cast<WBusRing<T114Storage>*>(ctx)->add(kind,at,b,n);
-            };
-            capture.control(WBusDebug::Start,id,now);
-        }else if(cmd[8]==3&&id&&id==archive.active)finishArchive(now);
+        // Old apps promise a bounded session. Require explicit consent for persistent mode.
+        if(cmd[8]==2&&cmd[25]==13)beginArchive(id,wall,now,false);
+        else if(cmd[8]==3&&id&&id==archive.active)stopArchive(now);
         archive.request(token,from);
     }
     uint32_t resetAt=0;
@@ -420,7 +449,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(reads.take(f))readRequest(f,now);
             return;
         }
-        Gate &dialog=readOnly ? reader : gate;
+        Gate &dialog=recorder(f.command)?recordGate:(readOnly?reader:gate);
         if (f.phase==Open) {
             if (dialog.valid() && dialog.pending.transaction==f.transaction && dialog.pending.command==f.command &&
                 dialog.pending.version==f.version && dialog.pending.temperature==f.temperature && dialog.pending.duration==f.duration) {
@@ -441,6 +470,22 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         if (f.phase!=Confirm) return;
         if (latest.matches(f)) { transmit(latest); return; }
         if (!dialog.consume(f)) return;
+        if(recorder(f.command)){
+            // No direct ticket, Bluetooth advertising or heater command is involved.
+            Frame ack=f;ack.phase=Result;ack.remaining=0;
+            bool before=capture.enabled;
+            if(f.command==RecordOn){
+                bool started=beginArchive(f.transaction,uint64_t(f.remaining)*1000,now,true);
+                ack.outcome=started?Accepted:archive.error?Failure:Busy;
+            }else{
+                bool stopped=stopArchive(now);
+                ack.outcome=!stopped?Failure:capture.enabled?Busy:Stopped;
+            }
+            // Radio commands execute before poll() snapshots the capture state.
+            if(before!=capture.enabled)port.power(controller.powered());
+            transmit(ack);
+            return;
+        }
         if(f.command==DirectOn || f.command==DirectOff){
             Frame ack=f;ack.phase=Result;
             if(f.command==DirectOn)ack.outcome=otaOpen(f.token,true)?Accepted:Busy;
@@ -450,7 +495,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             return;
         }
         if(f.command==Update) {
-            if(directActive() || controller.state!=Sleep || controller.idle.busy() || controller.replyDue ||
+            if(directActive() || archive.active || archive.pending || archive.seal || controller.state!=Sleep || controller.idle.busy() || controller.replyDue ||
                query.waiting || digitalRead(stopPin)==LOW || localHeld){
                 Frame denied=f;denied.phase=Result;denied.outcome=Busy;transmit(denied);return;
             }
