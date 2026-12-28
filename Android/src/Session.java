@@ -601,7 +601,7 @@ public final class Session extends Service {
                         else if(!target && r.code==5 && cable instanceof BleLink){
                             try{UpdateFlow.sender((BleLink)cable);ready=false;return;}
                             catch(Exception error){UpdateFlow.fail("XIAO-Freigabe fehlgeschlagen");}
-                        }else UpdateFlow.fail("Keine Freigabe · Heizung oder Bus belegt");
+                        }else UpdateFlow.fail("Keine Freigabe · Heizung, Busruhe, Aufnahme und T114-Direktfenster prüfen");
                         continue;
                     }
                     if(job.command==BT_ON||job.command==BT_OFF){

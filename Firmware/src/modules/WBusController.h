@@ -41,7 +41,7 @@ struct Parser {
     }
 };
 
-enum State : uint8_t { Sleep, Listen, Quiet, Wake, Ready, Starting, Running, Refresh, Keep, Stopping, Lockout, Fault };
+enum State : uint8_t { Sleep, Listen, Quiet, Wake, CheckWake, Ready, Starting, Running, Refresh, Keep, Stopping, Lockout, Fault };
 
 constexpr uint32_t busSilenceMs=17000UL;
 // Local reuse policy, not an asserted heater sleep timeout. Never credit this
@@ -66,6 +66,9 @@ constexpr uint8_t WAKE[] = {0x24,4,0x50,0x30,0x3a,0x7a};
 constexpr uint8_t INIT[] = {0x33,5,0xd0,0x3a,3,0xf5,0x2a};
 constexpr uint8_t PROBE[] = {0x34,4,0x50,0x30,0x3a,0x6a};
 constexpr uint8_t ACK[] = {0x43,4,0x7f,0x50,0x11,0x79};
+// Observed reply to address 2. It permits a read only, never a heater start.
+constexpr uint8_t SHORT_REPLY[] = {0x42,4,0x7f,0x50,0x11,0x78};
+constexpr uint32_t shortWindowMs=500;
 template<unsigned N> inline bool is(const uint8_t *p, unsigned n, const uint8_t (&expected)[N]) {
     return n == N && !memcmp(p, expected, N);
 }
@@ -89,14 +92,15 @@ template<class IO> struct IdleProbe {
     Reading value{};
     Parser parser{};
     bool done=false, limited=false, verifiedWake=false;
-    uint32_t began=0,last=0,ended=0;
+    uint32_t began=0,last=0,ended=0,wakeSent=0;
+    bool shortAllowed=false;
     explicit IdleProbe(IO &port):io(port){}
     bool busy() const { return stage!=Off; }
     bool coolingDown() const { return limited && !due(ended,20000); }
     bool begin(uint32_t now,bool powered=false,uint32_t observed=0,uint8_t type=Sample){
         if(busy()||done||coolingDown())return false;
         if(type!=Sample&&type!=Hours&&type!=Errors)return false;
-        verifiedWake=false;deviation[0]=0;
+        shortAllowed=false;verifiedWake=false;deviation[0]=0;
         kind=type;value=Reading{};sample=OneShot{};parser.count=0;
         began=now-(powered&&observed<=busSilenceMs?observed:0);last=now;
         stage=Silence;if(!powered)io.power(true);return true;
@@ -127,7 +131,7 @@ template<class IO> struct IdleProbe {
         if(stage==Silence||stage==Settle){fail(now,ReadError::Traffic);return;}
         if(expired()||(parser.count&&due(last,150))){fail(now,timeout());return;}
         last=now;
-        if(stage==Init&&!parser.count&&!b)return; // wake break
+        if(stage==Init&&!parser.count&&!b){shortAllowed=false;return;} // wake break
         if(stage==Sensor){
             uint8_t request[5];sample.request(request);
             const uint8_t response[]={0x42,11,uint8_t(sample.op()|128),sample.index()};
@@ -140,10 +144,10 @@ template<class IO> struct IdleProbe {
             bool end=sample.echo && i>=2 && i==unsigned(parser.bytes[1])+1;
             parser.push(b,[&](const uint8_t *p,unsigned n){
                 if(sample.parse(p,n,value)){
-                    // Full WAKE/INIT/PROBE/ACK, echoed query and valid response.
-                    // Keep the receiver live to invalidate on the very next byte.
-                    verifiedWake=true;
-                    finish(now,false);
+                    // A read never starts the heater. An active/unknown flame cannot
+                    // qualify a SAMPLE for the one-shot R14 shortcut.
+                    verifiedWake=kind!=Sample||value.flame==0;
+                    finish(now,!verifiedWake);
                 }
                 else if(n!=5)fail(now,ReadError::BadSensor);
             });
@@ -152,6 +156,15 @@ template<class IO> struct IdleProbe {
         }
         // The W447 can repeat INIT before MultiControl sends PROBE. The original deadline stays fixed.
         using namespace WakeFrames;
+        if(stage==Init && shortAllowed && kind==Sample &&
+           (parser.count?parser.bytes[0]:b)==SHORT_REPLY[0]){
+            if(uint32_t(now-wakeSent)>=shortWindowMs || b!=SHORT_REPLY[parser.count]){
+                fail(now,ReadError::Sequence);return;
+            }
+            parser.bytes[parser.count++]=b;
+            if(parser.count==sizeof SHORT_REPLY){parser.count=0;stage=Settle;}
+            return;
+        }
         const bool repeat=stage==Probe && (parser.count?parser.bytes[0]:b)==INIT[0];
         const uint8_t *expected=stage==Echo?WAKE:stage==Init||repeat?INIT:stage==Probe?PROBE:ACK;
         if(b!=expected[parser.count]){
@@ -171,7 +184,7 @@ template<class IO> struct IdleProbe {
         if(expired()||(parser.count&&due(last,150))){fail(now,timeout());return;}
         if(stage==Silence&&due(began,busSilenceMs)){
             if(!io.lineClear()){fail(now,ReadError::LineLow);return;}
-            stage=Echo;io.write(WakeFrames::WAKE,sizeof(WakeFrames::WAKE));
+            wakeSent=now;shortAllowed=true;stage=Echo;io.write(WakeFrames::WAKE,sizeof(WakeFrames::WAKE));
         }else if(stage==Settle&&due(last,500)){
             if(!io.lineClear()||!sample.begin(now,kind)){fail(now,ReadError::LineLow);return;}
             uint8_t msg[5];sample.request(msg);
@@ -182,6 +195,16 @@ template<class IO> struct IdleProbe {
 template<class IO> struct Controller {
     IO &io;
     IdleProbe<IO> idle{io};
+    // Private to a pending Heat handshake. Never report it as an app reading.
+    IdleProbe<IO> startProbe{io};
+    uint8_t wakeMatch=0;
+    void beginStartProbe(uint32_t now){
+        startProbe.parser.count=0;startProbe.value=Reading{};startProbe.sample=OneShot{};
+        startProbe.done=startProbe.verifiedWake=false;
+        startProbe.kind=Sample;startProbe.began=began;startProbe.last=now;
+        startProbe.stage=IdleProbe<IO>::Settle;
+        change(CheckWake,now);
+    }
     BusWatch watch{};
     Parser parser{};
     State state = Sleep;
@@ -264,7 +287,7 @@ template<class IO> struct Controller {
     void send(State next, uint32_t now) {
         uint8_t b[7] = {0x24};
         switch(next) {
-        case Wake: b[1]=4; b[2]=0x50; b[3]=0x30; b[4]=0x3a; break;
+        case Wake: wakeMatch=0; b[1]=4; b[2]=0x50; b[3]=0x30; b[4]=0x3a; break;
         case Starting: case Refresh:
             b[1]=5; b[2]=0x2a; b[3]=0x21; b[4]=nextMinutes; b[5]=nextTarget+50; break;
         case Keep: b[1]=4; b[2]=0x44; b[3]=0x2a; b[4]=0; break;
@@ -340,6 +363,11 @@ template<class IO> struct Controller {
             return;
         }
         if (state==Wake || state==Ready) {
+            if(state==Wake && replyDue && request==Heat && echo && !init &&
+               wakeMatch==sizeof WakeFrames::WAKE+sizeof WakeFrames::SHORT_REPLY &&
+               WakeFrames::is(b,n,WakeFrames::SHORT_REPLY)){
+                beginStartProbe(now);return;
+            }
             if (WakeFrames::is(b,n,WakeFrames::WAKE)) echo=true;
             if (!echo) return;
             if (WakeFrames::is(b,n,WakeFrames::INIT)) init=true;
@@ -369,6 +397,22 @@ template<class IO> struct Controller {
         if(watch.listening){watch.quietSince=now;return;}
         if(idle.busy()){idle.feed(b,now);return;}
         if (!powered()) return;
+        if(state==CheckWake){
+            if(startProbe.done){off(Sleep,Busy,now);return;}
+            startProbe.feed(b,now);
+            if(startProbe.done&&!startProbe.verifiedWake)
+                off(Sleep,startProbe.value.millivolts?Busy:Failure,now);
+            return;
+        }
+        if(state==Wake && wakeMatch!=0xff){
+            // Do not let parser resynchronisation hide a stray byte before the short reply.
+            using namespace WakeFrames;
+            if(uint32_t(now-lastTx)>=shortWindowMs || (wakeMatch&&uint32_t(now-lastRx)>=150) ||
+               wakeMatch>=sizeof WAKE+sizeof SHORT_REPLY ||
+               b!=(wakeMatch<sizeof WAKE?WAKE[wakeMatch]:SHORT_REPLY[wakeMatch-sizeof WAKE]))
+                wakeMatch=0xff;
+            else ++wakeMatch;
+        }
         if (due(lastRx,150)) parser.count=0;
         lastRx=now;
         if (state==Quiet) { off(Sleep,Busy,now); return; }
@@ -409,6 +453,18 @@ template<class IO> struct Controller {
                     bool reuse=idle.verifiedWake && replyDue && request==Heat;
                     idle.verifiedWake=false;
                     send(reuse?Starting:Wake,now);
+                }
+            }
+            break;
+        case CheckWake:
+            if(!replyDue || request!=Heat || due(began,24000)){off(Sleep,Failure,now);break;}
+            if(!startProbe.done)startProbe.tick(now,false);
+            if(startProbe.done){
+                if(!startProbe.verifiedWake){off(Sleep,Failure,now);break;}
+                if(!io.lineClear()){off(Sleep,Busy,now);break;}
+                if(due(startProbe.ended,500)){
+                    startProbe.verifiedWake=false;
+                    send(Starting,now);
                 }
             }
             break;

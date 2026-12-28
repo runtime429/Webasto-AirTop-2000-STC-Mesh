@@ -9,6 +9,14 @@ final class UpdateTest {
         catch(java.io.IOException|java.security.GeneralSecurityException ok){}
     }
     public static void main(String[] args)throws Exception {
+        String early=DfuStatus.describe(true,15,"Dienste prüfen",-1,4102,0,"SERVICE NOT FOUND");
+        check(early.contains("T114 · R15")&&early.contains("Dienste prüfen")&&early.contains("4102")
+            &&early.contains("SERVICE NOT FOUND")&&early.contains("Noch keine Prozentmeldung")&&!early.contains("0 %"));
+        check(DfuStatus.serviceError(4101)&&DfuStatus.serviceError(4102)&&!DfuStatus.serviceError(133)
+            &&!DfuStatus.serviceError(4096)&&!DfuStatus.serviceError(0));
+        check(DfuStatus.describe(false,15,"DFU",0,133,2,null).contains("Zuletzt 0 %"));
+        String late=DfuStatus.describe(false,15,"Übertragung",74,3,3,"REMOTE ERROR");
+        check(late.contains("XIAO")&&late.contains("74 %")&&late.contains("Bootloader (Typ 3)"));
         Wire.Job j=new Wire.Job(Wire.UPDATE,24,40,0);
         byte[] response=j.frame();
         check(response.length==28&&response[3]==8&&response[2]==1);
@@ -30,12 +38,12 @@ final class UpdateTest {
         System.out.println("OK radio challenge, malformed messages, late result, replay, model filter");
         if(args.length==0)return;
         byte[] f=Files.readAllBytes(Paths.get(args[0])),k=Files.readAllBytes(Paths.get(args[1]));
-        UpdateBundle u=new UpdateBundle(f,k,14);
-        check(u.revision==14);
+        UpdateBundle u=new UpdateBundle(f,k,15);
+        check(u.revision==15);
         for(int p:new int[]{0,9,16,30,f.length/2,f.length-1}){
-            byte[] tampered=f.clone();tampered[p]^=1;bad(tampered,k,14);
+            byte[] tampered=f.clone();tampered[p]^=1;bad(tampered,k,15);
         }
-        bad(f,k,15);bad(Arrays.copyOf(f,f.length-1),k,14);
+        bad(f,k,16);bad(Arrays.copyOf(f,f.length-1),k,15);
         check(Arrays.equals(u.image(true),Files.readAllBytes(Paths.get(args[2]))));
         check(Arrays.equals(u.image(false),Files.readAllBytes(Paths.get(args[3]))));
         System.out.println("OK signature, target selection, truncation, changed data, rollback protection");

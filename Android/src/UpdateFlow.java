@@ -27,7 +27,7 @@ final class UpdateFlow {
     private static int target;
     private static volatile UpdateBundle bundle;
     private static DfuProgressListenerAdapter listener;
-    private static volatile String displayPin="";
+    private static volatile String displayPin="",lastFailure="";
     static boolean running(){return stage!=0&&stage!=4;}
     static boolean usbRunning(){return stage==5;}
     static boolean usbAllowed(UpdateBundle candidate){
@@ -117,6 +117,8 @@ final class UpdateFlow {
         int d=(int)(h.getResources().getDisplayMetrics().density*18);
         LinearLayout body=new LinearLayout(h);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(d,d/2,d,0);
         TextView versions=new TextView(h),message=new TextView(h),hint=new TextView(h);
+        TextView detail=new TextView(h);
+        detail.setTextColor(0xffffce95);detail.setTextIsSelectable(true);
         versions.setTextSize(17);versions.setLineSpacing(d/3,1);versions.setTextColor(Color.WHITE);
         message.setTextSize(16);message.setTextColor(0xff9ad4ff);message.setPadding(0,d/2,0,d/2);
         hint.setTextSize(14);hint.setText("Für das Update am Fahrzeug bleiben. Beide Geräte mit Strom versorgen. Nur bei ausgeschalteter Heizung nach dem Nachlauf starten.");
@@ -129,7 +131,7 @@ final class UpdateFlow {
         AppRelease.bind(h,apk);
         github.setText("Firmware auf GitHub prüfen");github.setOnClickListener(v->load(h,null,true));
         file.setText("Signierte Datei öffnen");retry.setText("Abgebrochenes Update wiederholen");
-        for(View v:new View[]{versions,message,progress,github,file,usb,t,x,retry,hint,apk})body.addView(v);
+        for(View v:new View[]{versions,message,progress,detail,github,file,usb,t,x,retry,hint,apk})body.addView(v);
         ScrollView scroll=new ScrollView(h);scroll.addView(body);
         AlertDialog box=new AlertDialog.Builder(h).setTitle("Firmware & Updates").setView(scroll).setNegativeButton("Schließen",null).create();
         t.setOnClickListener(v->ask(h,true,false));x.setOnClickListener(v->ask(h,false,false));
@@ -144,6 +146,8 @@ final class UpdateFlow {
                 int r=bundle==null?0:bundle.revision;
                 versions.setText("Empfänger   "+tv+"\nSender          "+xv+"\nUpdatepaket   "+(r==0?"–":"R"+r+"  ·  signiert"));
                 message.setText(importing?"Paket wird geprüft …":status+displayPin);
+                if(!lastFailure.contentEquals(detail.getText()))detail.setText(lastFailure);
+                detail.setVisibility(lastFailure.isEmpty()?View.GONE:View.VISIBLE);
                 progress.setVisibility(stage!=0||importing?View.VISIBLE:View.GONE);
                 progress.setIndeterminate(percent<0);if(percent>=0)progress.setProgress(percent);
                 boolean idle=stage==0&&!importing&&r>0;
@@ -152,13 +156,14 @@ final class UpdateFlow {
                 boolean ok=idle&&s!=null&&!s.direct()&&s.ready&&!s.busy&&!s.sampling&&!s.active;
                 int tr=UpdateBundle.revision(tv),xr=UpdateBundle.revision(xv);
                 usb.setEnabled(usbAllowed(bundle));
-                t.setText("Bluetooth · T114"+(tr==r?" R"+r+" erneut installieren":" aktualisieren"));
+                boolean recording=s!=null&&s.radioRecording();
+                t.setText(recording?"T114 · zuerst Aufnahme beenden":"Bluetooth · T114"+(tr==r?" R"+r+" erneut installieren":" aktualisieren"));
                 x.setText("Bluetooth · XIAO"+(xr==r?" R"+r+" erneut installieren":" aktualisieren"));
-                hint.setText("Nur bei beendeter Heizung und nach dem Nachlauf aktualisieren. Stromversorgung aufrechterhalten.\n\nUSB · Nur ein Board am Prüfstand anschließen und zweimal Reset drücken. Bei R8 beide Boards einzeln per USB aktualisieren, anschließend das Paar neu einrichten.\n\nBluetooth · Ab R9. Mit dem XIAO verbinden, für das Sender-Update per Bluetooth. Das T114-Direktfenster vorher schließen.");
-                t.setEnabled(ok&&tr>=9&&tr<=r);x.setEnabled(ok&&s.wireless&&xr>=9&&xr<=r);
+                hint.setText("Nur bei beendeter Heizung und nach dem Nachlauf aktualisieren. Stromversorgung aufrechterhalten.\n\nUSB · Nur ein Board am Prüfstand anschließen und zweimal Reset drücken. Bei R8 beide Boards einzeln per USB aktualisieren, anschließend das Paar neu einrichten.\n\nBluetooth · Ab R9. Mit dem XIAO verbinden, für das Sender-Update per Bluetooth. Vor dem T114-Update Aufnahme beenden und T114-Direktfenster schließen.");
+                t.setEnabled(ok&&!recording&&tr>=9&&tr<=r);x.setEnabled(ok&&s.wireless&&xr>=9&&xr<=r);
                 file.setEnabled(stage==0&&!importing);github.setEnabled(stage==0&&!importing);
                 retry.setVisibility(prefs().contains("retry")?View.VISIBLE:View.GONE);
-                retry.setEnabled(idle&&(s==null||!s.active&&!s.busy&&!s.sampling)&&prefs().getInt("release",-1)==r);
+                retry.setEnabled(idle&&(!prefs().getBoolean("targetT",true)||!recording)&&(s==null||!s.direct()&&!s.active&&!s.busy&&!s.sampling)&&prefs().getInt("release",-1)==r);
                 ui.postDelayed(this,450);
             }
         };
@@ -184,13 +189,14 @@ final class UpdateFlow {
     private static void begin(Home h,boolean t,boolean retry,UpdateBundle chosen){
         if(stage!=0||importing||chosen!=bundle)return;
         Session s=Session.current;
+        if(t&&s!=null&&s.radioRecording()){state("T114 · zuerst Aufnahme beenden");return;}
         if((!retry&&s==null)||(s!=null&&(s.direct()||s.active||s.busy||s.sampling)))return;
         if(!retry){
             int r=UpdateBundle.revision(t?s.remote:s.local==null?null:s.local.version);
             if(r<9||r>chosen.revision)return;
         }
         try{
-            receiver=t;target=chosen.revision;percent=-1;
+            receiver=t;target=chosen.revision;percent=-1;lastFailure="";
             payload=new File(app.getFilesDir(),t?"t114.zip":"xiao.zip");
             try(FileOutputStream out=new FileOutputStream(payload)){out.write(chosen.image(t));}
             ++epoch;
@@ -277,6 +283,7 @@ final class UpdateFlow {
                 auth.setValue(command);
                 if(!g.writeCharacteristic(auth)||!Integer.valueOf(3).equals(q.poll(8,TimeUnit.SECONDS)))throw new IOException();
                 if(!Integer.valueOf(-1).equals(q.poll(8,TimeUnit.SECONDS)))throw new IOException();
+                g.close();g=null;
                 if(stage==2&&instance==epoch)launch(reply.address,false);
             }catch(Exception e){
                 if(epoch==instance)fail("T114 nicht bereit · Nähe, PIN und Busruhe prüfen");
@@ -296,13 +303,24 @@ final class UpdateFlow {
                 if(peer.getBondState()!=BluetoothDevice.BOND_BONDED)throw new IOException();
                 stage=3;
                 listener=new DfuProgressListenerAdapter(){
-                    public void onProgressChanged(String a,int n,float speed,float avg,int current,int total){
-                        if(epoch!=instance)return;
-                        percent=n;state((receiver?"T114":"XIAO")+" · Übertragung "+n+" %");
+                    private String phase="Bootloader suchen";
+                    private void phase(String step){
+                        if(instance==epoch){phase=step;state((receiver?"T114":"XIAO")+" · "+step);}
                     }
-                    public void onFirmwareValidating(String a){if(instance==epoch)state("Bootloader prüft Daten …");}
+                    @Override public void onDeviceConnecting(String a){phase("Bootloader verbinden");}
+                    @Override public void onDeviceConnected(String a){phase("Bluetooth-Dienste prüfen");}
+                    @Override public void onDfuProcessStarting(String a){phase("DFU vorbereiten");}
+                    @Override public void onEnablingDfuMode(String a){phase("DFU-Modus aktivieren");}
+                    @Override public void onDfuProcessStarted(String a){phase("Übertragung starten");}
+                    @Override public void onProgressChanged(String a,int n,float speed,float avg,int current,int total){
+                        if(epoch!=instance)return;
+                        phase="Übertragung";percent=n;state((receiver?"T114":"XIAO")+" · Übertragung "+n+" %");
+                    }
+                    public void onFirmwareValidating(String a){phase("Bootloader prüft Daten");}
                     public void onError(String a,int code,int type,String msg){
-                        if(instance==epoch)complete("DFU-Fehler "+code+" · Gerät mit Strom versorgt lassen");
+                        if(instance!=epoch)return;
+                        lastFailure=DfuStatus.describe(receiver,target,phase,percent,code,type,msg);
+                        complete("DFU-Fehler "+code+" · Gerät mit Strom versorgt lassen");
                     }
                     public void onDfuAborted(String a){if(instance==epoch)complete("Abgebrochen · Wiederholung oder USB erforderlich");}
                     public void onDfuCompleted(String a){

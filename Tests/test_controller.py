@@ -24,6 +24,12 @@ cases+=['original panel takes over before our start','original cold external sta
         'watch traffic prevents reuse','short response never qualifies','reuse one ms before timeout across rollover',
         'panel at 16999 ms','line low after read','line low at TX','second read still wakes',
         'missing echo cannot confirm or retry heat','startup window expires during read','passive expiry returns to sleep']
+cases+=['short, verified sample, heat and keep','short measurement only','missing wake echo',
+        'short checksum','partial short','different negative reply','late short',
+        'panel before probe','remote stop before probe','low before probe','probe timeout',
+        'no probe echo','invalid sensor voltage','existing flame','unknown flame','split read-only short',
+        'traffic after probe','short path timer wrap','20 minutes, no heat ACK','prefix noise',
+        'wrong query index','sensor checksum','wired stop after probe','read-only short without sensor']
 fail=0
 with elf.open('rb') as exe:
     e=ELFFile(exe)

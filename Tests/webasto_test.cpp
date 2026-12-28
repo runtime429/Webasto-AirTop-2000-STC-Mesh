@@ -10,7 +10,7 @@ struct Pins {
 };
 static uint32_t now;
 bool Throttle::isWithinTimespanMs(uint32_t from,uint32_t d){return uint32_t(now-from)<d;}
-#define CHECK(x) if(!(x)) return __LINE__
+#define CHECK(x) do { if(!(x)) return __LINE__; } while(0)
 struct Bus {
     bool powerOn=false,clear=true;
     uint8_t tx[7]{};
@@ -246,7 +246,7 @@ extern "C" int tests(unsigned id){
         if(id==43)r.rx({0x42,11,0xd0,5,58,0x30,0x16,1,0,0,0,0,0x80});
         else r.rx({0x42,11,0xd0,5,58,0x30,0x16,1,0,0,0,0,0x81});
         r.tick(1000);
-        CHECK(b.powerOn==(id==33||id==44)&&c.powered()==b.powerOn&&b.writes==2&&c.idle.done&&c.status()==Idle);
+        CHECK(!b.powerOn&&!c.powered()&&!c.idle.verifiedWake&&b.writes==2&&c.idle.done&&c.status()==Idle);
         CHECK(c.idle.value.millivolts==((id==33||id==44)?12310:0));
         c.idle.done=false;CHECK(!c.readIdle(now));r.tick(20000);
         if(id==44){CHECK(c.readIdle(now));c.command(Heat,now);CHECK(c.state==Quiet&&!c.idle.busy());r.tick(16000);CHECK(b.writes==2);}
@@ -556,6 +556,63 @@ extern "C" int tests(unsigned id){
         r.tick(14924);const uint8_t keep[]={0x24,4,0x44,0x2a,0,0x4e};
         CHECK(c.state==Keep&&b.n==6&&!memcmp(b.tx,keep,6));
         r.echo();r.rx({0x42,3,0xc4,0,0x85});CHECK(c.state==Running);break;
+    }
+    case 115:case 116:case 117:case 118:case 119:case 120:case 121:case 122:
+    case 123:case 124:case 125:case 126:case 127:case 128:case 129:case 130:
+    case 131:case 132:case 133:case 134:case 135:case 136:case 137:case 138:{
+        bool reading=id==116||id==130||id==138;
+        if(id==132)now=0xffffbd00u;
+        if(reading)CHECK(c.readIdle(now));else c.command(Heat,now,24,id==133?20:40);
+        r.tick(16999);CHECK(!b.writes);r.tick(1);
+        CHECK(b.writes==1&&b.n==6&&b.tx[2]==0x50&&b.tx[3]==0x30);
+        r.tick(15);
+        if(id==134)r.rx({0xff});
+        if(id!=117)r.echo();
+        if(id==118)r.rx({0x42,4,0x7f,0x50,0x11,0x79});
+        else if(id==119)r.rx({0x42,4,0x7f});
+        else if(id==120)r.rx({0x42,4,0x7f,0x50,0x12,0x7b});
+        else{
+            if(id==121)r.tick(500);
+            if(id==130){r.rx({0x42,4,0x7f});r.tick(45);r.rx({0x50,0x11,0x78});}
+            else r.rx(WakeFrames::SHORT_REPLY);
+        }
+        if((id>=117&&id<=121)||id==134){
+            r.tick(7000);CHECK(b.writes==1&&b.resultCode==Failure&&!c.active());break;
+        }
+        if(id==122)r.rx({0x34,5,0x2a,0x21,0xff,74,0x8f});
+        if(id==123)c.command(Stop,now);
+        if(id==124)b.clear=false;
+        r.tick(499);CHECK(b.writes==1);r.tick(1);
+        if(id>=122&&id<=124){CHECK(b.writes==1&&c.state==Sleep&&!c.powered());break;}
+        const uint8_t sample[]={0x24,3,0x50,5,0x72};
+        CHECK(b.writes==2&&b.n==5&&!memcmp(b.tx,sample,5));
+        if(id==125||id==138){r.tick(850);CHECK(b.writes==2&&!c.powered());break;}
+        r.tick(15);if(id!=126)r.echo();
+        uint8_t data[]={0x42,11,0xd0,5,0x3c,0x30,0xde,0,0,0,0,0,0};
+        if(id==127)data[5]=0;
+        if(id==128)data[7]=1;
+        if(id==129)data[7]=255;
+        if(id==135)data[3]=6;
+        for(unsigned j=0;j<12;j++)data[12]^=data[j];
+        if(id==136)data[12]^=1;
+        r.rx(data);
+        if(reading){
+            CHECK(c.idle.done&&c.idle.value.millivolts==12510&&c.idle.value.tempPlus50==60);
+            r.tick(2000);CHECK(b.writes==2&&!c.active());break;
+        }
+        if((id>=126&&id<=129)||id==135||id==136){
+            r.tick(1000);CHECK(b.writes==2&&!c.powered()&&!c.active()&&b.resultCode!=Accepted);break;
+        }
+        CHECK(c.state==CheckWake&&!c.active()&&b.writes==2);
+        r.tick(499);CHECK(b.writes==2);
+        if(id==131)r.rx({0x34});
+        r.tick(1,id==137);
+        if(id==131||id==137){CHECK(b.writes==2&&!c.powered());break;}
+        CHECK(b.writes==3&&b.tx[2]==0x2a&&b.tx[3]==0x21&&b.tx[4]==(id==133?20:40)&&b.tx[5]==74);
+        CHECK(c.state==Starting&&!c.active());
+        if(id==133){r.tick(1600);CHECK(!c.active()&&b.writes==3&&c.state==Stopping);break;}
+        r.heatAck();CHECK(c.active()&&b.resultCode==Accepted);
+        r.tick(15000);CHECK(b.writes==4&&b.tx[2]==0x44);break;
     }
     default: return -1;
     }
