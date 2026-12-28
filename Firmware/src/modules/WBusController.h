@@ -44,6 +44,9 @@ struct Parser {
 enum State : uint8_t { Sleep, Listen, Quiet, Wake, Ready, Starting, Running, Refresh, Keep, Stopping, Lockout, Fault };
 
 constexpr uint32_t busSilenceMs=17000UL;
+// Local reuse policy, not an asserted heater sleep timeout. Never credit this
+// interval towards Quiet. Only the original startup watch can transfer credit.
+constexpr uint32_t wakeReuseMs=45000UL;
 constexpr uint32_t startupListenMs=20UL*60UL*1000UL;
 struct BusWatch {
     uint32_t opened=0,quietSince=0;
@@ -85,7 +88,7 @@ template<class IO> struct IdleProbe {
     uint8_t kind=Sample;
     Reading value{};
     Parser parser{};
-    bool done=false, limited=false;
+    bool done=false, limited=false, verifiedWake=false;
     uint32_t began=0,last=0,ended=0;
     explicit IdleProbe(IO &port):io(port){}
     bool busy() const { return stage!=Off; }
@@ -93,7 +96,7 @@ template<class IO> struct IdleProbe {
     bool begin(uint32_t now,bool powered=false,uint32_t observed=0,uint8_t type=Sample){
         if(busy()||done||coolingDown())return false;
         if(type!=Sample&&type!=Hours&&type!=Errors)return false;
-        deviation[0]=0;
+        verifiedWake=false;deviation[0]=0;
         kind=type;value=Reading{};sample=OneShot{};parser.count=0;
         began=now-(powered&&observed<=busSilenceMs?observed:0);last=now;
         stage=Silence;if(!powered)io.power(true);return true;
@@ -136,7 +139,12 @@ template<class IO> struct IdleProbe {
             }
             bool end=sample.echo && i>=2 && i==unsigned(parser.bytes[1])+1;
             parser.push(b,[&](const uint8_t *p,unsigned n){
-                if(sample.parse(p,n,value))finish(now);
+                if(sample.parse(p,n,value)){
+                    // Full WAKE/INIT/PROBE/ACK, echoed query and valid response.
+                    // Keep the receiver live to invalidate on the very next byte.
+                    verifiedWake=true;
+                    finish(now,false);
+                }
                 else if(n!=5)fail(now,ReadError::BadSensor);
             });
             if(busy()&&end)fail(now,ReadError::BadSensor);
@@ -188,21 +196,27 @@ template<class IO> struct Controller {
 
     explicit Controller(IO &port):io(port){}
     bool owns() const { return state >= Starting && state <= Stopping; }
-    bool powered() const { return watch.listening || idle.busy() || (state >= Listen && state <= Stopping); }
+    bool powered() const { return watch.listening || idle.verifiedWake || idle.busy() || (state >= Listen && state <= Stopping); }
+    void forgetWake(){
+        if(!idle.verifiedWake)return;
+        idle.verifiedWake=false;
+        if(!powered())io.power(false);
+    }
     void listenOnBoot(uint32_t now){
-        if(state!=Sleep || powered() || replyDue || idle.done || watch.resume)return;
+        if(state!=Sleep || watch.listening || idle.busy() || replyDue || idle.done || watch.resume)return;
         io.power(true);
         watch.opened=watch.quietSince=now;
         watch.listening=true;
     }
     void cancelWatch(){
+        forgetWake();
         if(watch.listening)io.power(false);
         watch.clear();
     }
     bool readIdle(uint32_t now,uint8_t type=Sample){
         if(state!=Sleep||replyDue)return false;
         if(watch.listening && watch.expired(now))cancelWatch();
-        if(watch.listening&&!io.lineClear()){watch.quietSince=now;return false;}
+        if(watch.listening&&!io.lineClear()){forgetWake();watch.quietSince=now;return false;}
         if(!idle.begin(now,watch.listening,watch.credit(now),type))return false;
         watch.resume=watch.listening;watch.listening=false;
         return true;
@@ -229,6 +243,7 @@ template<class IO> struct Controller {
         request = None;
     }
     void off(State next, Outcome outcome, uint32_t now) {
+        idle.verifiedWake=false;
         if (next==Fault || (next==Lockout && outcome==Failure)) reason=BusFault;
         if (next==Sleep && outcome==Failure) reason=StartFailed;
         if (outcome==Stopped && reason==NoReason) reason=StopConfirmed;
@@ -299,7 +314,7 @@ template<class IO> struct Controller {
             }
             if(watch.listening){
                 if(!io.lineClear()){
-                    watch.quietSince=now;watch.resume=false;finish(Busy);return;
+                    forgetWake();watch.quietSince=now;watch.resume=false;finish(Busy);return;
                 }
                 uint32_t observed=watch.credit(now);
                 watch.clear();parser.count=0;init=probe=echo=false;
@@ -350,6 +365,7 @@ template<class IO> struct Controller {
         }
     }
     void feed(uint8_t b, uint32_t now) {
+        forgetWake();
         if(watch.listening){watch.quietSince=now;return;}
         if(idle.busy()){idle.feed(b,now);return;}
         if (!powered()) return;
@@ -360,17 +376,20 @@ template<class IO> struct Controller {
     }
 
     void tick(uint32_t now, bool localStop) {
+        if(idle.verifiedWake && (localStop || uint32_t(now-idle.ended)>=wakeReuseMs || !io.lineClear()))
+            forgetWake();
         if(watch.listening){
             if(localStop||watch.expired(now))cancelWatch();
             else if(!io.lineClear())watch.quietSince=now;
             return;
         }
         if(idle.busy())idle.tick(now,localStop);
-        if(watch.resume && (localStop||watch.expired(now)))watch.resume=false;
+        // Keep the original deadline until the in-flight read completes.
         if(idle.busy())return;
         if(watch.resume){
             watch.resume=false;
-            if(state==Sleep && !localStop){
+            if(localStop||watch.expired(now))forgetWake();
+            else if(state==Sleep){
                 io.power(true);watch.listening=true;watch.quietSince=now;
             }
             return;
@@ -384,8 +403,13 @@ template<class IO> struct Controller {
         case Listen: if (due(entered,60000)) off(Sleep,Idle,now); break;
         case Quiet:
             if (due(entered,busSilenceMs)) {
-                if (io.lineClear()) send(Wake,now);
-                else off(Sleep,Busy,now);
+                if (!io.lineClear()) off(Sleep,Busy,now);
+                else {
+                    // Single use, checked at transmission, never on a read or a failed wake.
+                    bool reuse=idle.verifiedWake && replyDue && request==Heat;
+                    idle.verifiedWake=false;
+                    send(reuse?Starting:Wake,now);
+                }
             }
             break;
         case Wake: case Ready:

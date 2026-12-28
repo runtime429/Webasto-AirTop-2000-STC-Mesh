@@ -1,6 +1,6 @@
 # Android-App 0.21
 
-Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r13-android-v0.21/AirTop-Mesh-0.21.apk) einmal über die bisherige, mit demselben Zertifikat signierte Version installieren. Ab Version 0.17 sucht die App beim Start nach Updates.
+Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r14-android-v0.21/AirTop-Mesh-0.21.apk) einmal über die bisherige, mit demselben Zertifikat signierte Version installieren. Ab Version 0.17 sucht die App beim Start nach Updates.
 
 - Die App prüft die letzten 30 [GitHub-Releases](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases). Entwürfe und Vorabversionen werden übersprungen. Die Abfrage geht an GitHub und enthält keine Heizungsdaten oder Gerätekennungen.
 - Wenn ein Update verfügbar ist, zeigt die App die neue Version an und lädt die APK direkt. Mit **Später** lässt sich die Installation zurückstellen. Bei erkanntem Heizbetrieb und laufenden Geräteupdates wird sie zurückgestellt.
@@ -8,6 +8,8 @@ Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/
 - Unter **Firmware & Updates → Android-App → Update suchen** bleibt die manuelle Abfrage verfügbar. Offline funktioniert die Steuerung unabhängig von GitHub.
 
 ## Kompatibilität
+
+Der [Heizstart nach einer Abfrage](../R14.md) ist eine Änderung der T114-Firmware in R14. Die im Release enthaltene APK 0.21 ist mit der APK aus dem vorherigen Release identisch. Nur das Firmwareupdate für den T114 ist für diese Änderung erforderlich.
 
 [Dauerhafte Aufnahme über LoRa oder Bluetooth](../R13.md) erfordert App 0.21 und T114 R13. Bei R12 bleibt die Aufnahme an das Bluetooth-Fenster gebunden. Der Praxistest steht aus.
 
@@ -21,4 +23,4 @@ Eine stabile APK unter dem Namen `AirTop-Mesh-0.22.apk` oder beispielsweise `Air
 
 Der Standardschalter für ein zusätzliches lokales Firmwarepaket ist deaktiviert. Für einen privaten Prüfstandsbau kann `Android/build.ps1` mit `-IncludeFirmware` aufgerufen werden. Niemals eine APK mit ungetesteter Fahrzeugfirmware veröffentlichen.
 
-Für ein gemeinsames Release den Tag beispielsweise `r13-android-v0.21` nennen und das mit Revision 13 signierte Paket als `w447.ota` anhängen. Die App prüft die größte Firmware-Revision der letzten 30 stabilen Einträge getrennt von der APK-Version. Tags für reine Firmwareupdates können beispielsweise `r13` heißen.
+Für ein gemeinsames Release den Tag beispielsweise `r14-android-v0.21` nennen und das mit Revision 14 signierte Paket als `w447.ota` anhängen. Die App prüft die größte Firmware-Revision der letzten 30 stabilen Einträge getrennt von der APK-Version. Tags für reine Firmwareupdates können beispielsweise `r13` heißen.

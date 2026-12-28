@@ -1,6 +1,10 @@
 # Webasto-AirTop-2000-STC-Mesh
 
-## Mitschnitt über LoRa starten · Android 0.21 und T114 R13
+## Heizstart nach einer Abfrage · T114 R14
+
+Nach einer erfolgreichen W-Bus-Messung oder Diagnose kann der T114 für einen bestätigten Heizauftrag das erneute Aufwecken überspringen. Die Prüfung der 17 Sekunden Busruhe bleibt unverändert. Der T114 überwacht den Bus dafür bis zu 45 Sekunden. [Ablauf, Grenzen und Abgleich mit den Referenztelegrammen](R14.md)
+
+## Mitschnitt über LoRa starten · ab Android 0.21 und T114 R13
 
 Über den XIAO kann die App die Aufzeichnung ohne Zeitlimit starten und manuell beenden. Die Aufnahme bleibt auch nach Neustarts aktiviert. Am T114 bleibt Bluetooth dafür aus. Bei einer späteren direkten Bluetooth-Verbindung lädt die App fehlende Daten nach. [Anleitung für die Aufnahme ohne Bluetooth](R13.md)
 
@@ -8,9 +12,9 @@ Die Bluetooth-Freigabe endet nach sechs Stunden. Der Mitschnitt läuft weiter, b
 
 **Praxistest steht aus.** Die echte Bluetooth-Verbindung, USB- und Bluetooth-Updates sowie der Mitschnitt am Fahrzeug sind noch zu prüfen.
 
-[Android-App 0.21](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r13-android-v0.21/AirTop-Mesh-0.21.apk) · [Signiertes Firmwarepaket R13](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r13-android-v0.21/w447.ota) · [Updateablauf und Kompatibilität](Android/RELEASE.md)
+[Android-App 0.21](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r14-android-v0.21/AirTop-Mesh-0.21.apk) · [Signiertes Firmwarepaket R14](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r14-android-v0.21/w447.ota) · [Updateablauf und Kompatibilität](Android/RELEASE.md)
 
-Ab Version 0.17 prüft die App beim Start auf neuere stabile Releases und öffnet nach dem Download die Android-Installation. Die APK enthält keine Board-Firmware. Für die direkte T114-Verbindung und Diagnose ist mindestens R10 erforderlich. Der Ringspeicher ist ab T114 R12 verfügbar. Die dauerhafte Aufnahme erfordert App 0.21 und T114 R13.
+Ab Version 0.17 prüft die App beim Start auf neuere stabile Releases und öffnet nach dem Download die Android-Installation. Die APK enthält keine Board-Firmware. Für die direkte T114-Verbindung und Diagnose ist mindestens R10 erforderlich. Der Ringspeicher ist ab T114 R12 verfügbar. Die dauerhafte Aufnahme erfordert App 0.21 und mindestens T114 R13.
 
 Fernbedienung und Telemetrie für die **Webasto Air Top 2000 STC** über Meshtastic und W-Bus. Dieses unabhängige Projekt entstand an einem Mercedes Vito W447. Die Fahrzeugbezeichnung findet sich noch im Android-Design und im internen Protokoll.
 
@@ -33,15 +37,15 @@ Fernbedienung und Telemetrie für die **Webasto Air Top 2000 STC** über Meshtas
 - Ein Tastendruck von zwei Sekunden fordert 40 Minuten bei 24 °C an. Ein erneuter langer Druck setzt die Restzeit auf 40 Minuten zurück. Die Empfangsbestätigung allein belegt keine Flamme.
 - Die Android-App unterstützt Start mit Bestätigung, Stopp, Solltemperatur, 5 bis 120 Minuten Laufzeit und Live-Messwerte. Die verfügbaren Messwerte hängen vom Heizgerät und seinem Betriebszustand ab.
 - Der T114 überwacht vor dem Fernstart den W-Bus. 17 Sekunden Ruhe sind die gewählte Reserve im Projekt. Sie schließen einen extern gestarteten Heizzyklus oder Nachlauf nicht sicher aus.
-- Die App kann beide Boards einzeln per USB oder Bluetooth aktualisieren. [Anleitung für Firmwareupdates](R10.md) · Für R13 die Dateien aus dem aktuellen Release verwenden.
+- Die App kann beide Boards einzeln per USB oder Bluetooth aktualisieren. [Anleitung für Firmwareupdates](R10.md) · Für R14 die Dateien aus dem aktuellen Release verwenden.
 
-**[Offizielles Release R13 · Android 0.21](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r13-android-v0.21) · Praxistest steht aus**
+**[Offizielles Release R14 · Android 0.21](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r14-android-v0.21) · Praxistest steht aus**
 
 Mit [T114-Bluetooth und Diagnose](R10.md) kann das Handy nach der Freigabe über den XIAO sechs Stunden direkt mit dem T114 kommunizieren. Die App bietet unter **Firmware & Updates** eine eigene Suche nach neueren stabilen APKs an. Die lokalen Builds und Emulatortests sind bestanden. Die Prüfung mit den echten Geräten und der Heizung steht aus.
 
-## Von R8 auf R13
+## Von R8 auf R14
 
-R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R13 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die neuen Funktionen Android 0.21 und beide R13-Firmwares gemeinsam am Prüfstand einrichten.
+R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R14 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die neuen Funktionen Android 0.21 und beide R14-Firmwares gemeinsam am Prüfstand einrichten.
 
 ## Einrichten über USB
 
@@ -83,7 +87,7 @@ Unter **Firmware & Updates** das signierte Paket `w447.ota` von GitHub abrufen o
 
 ## Tests und Simulator
 
-- `./Tests/Pruefen.ps1 -Build ./build/test` prüft das Java-Protokoll. Mit `-Packages <Ordner>` werden zusätzlich lokale R13-Pakete und die Signatur geprüft.
+- `./Tests/Pruefen.ps1 -Build ./build/test` prüft das Java-Protokoll. Mit `-Packages <Ordner>` werden zusätzlich lokale R14-Pakete und die Signatur geprüft.
 - `python Tests/test_controller.py` prüft den Controller auf einem emulierten Cortex-M4. `python Tests/test_pair.py` prüft die Zuordnung für beide Boards mit einer simulierten Dateischnittstelle. `python Tests/test_direct.py` prüft die Bluetooth-Freigabe mit simulierter Uhr. Erfordert `arm-none-eabi-g++`, `pyelftools` und `unicorn`.
 - [Simulator](Simulator/) enthält das ältere Windows-Heizungsmodell in C#. Der Modelltest läuft mit `--selftest`. Für serielle Simulation wäre die passende separate USB-Simulator-Firmware erforderlich. Die beiliegende T114-Firmware ist die Fahrzeugvariante.
 

@@ -38,7 +38,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                     n+=diagnostic->length;
                     memcpy(bytes+32,diagnostic->data,diagnostic->length);
                 }else if(f.command==Info||(readTag(f)&&f.token[2]==1)){
-                    snprintf((char*)bytes+32,24,"R13-%s",optstr(APP_VERSION));n=56;
+                    snprintf((char*)bytes+32,24,"R14-%s",optstr(APP_VERSION));n=56;
                 }
             }
             directReply(bytes,n);
@@ -61,7 +61,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(f.command==Info || (readTag(f) && f.token[2]==1)){
                 auto tail=p->decoded.payload.bytes+sizeof(Report);
                 memset(tail,0,24);
-                snprintf((char*)tail,24,"R13-%s",optstr(APP_VERSION));
+                snprintf((char*)tail,24,"R14-%s",optstr(APP_VERSION));
                 p->decoded.payload.size+=24;
             }
         }

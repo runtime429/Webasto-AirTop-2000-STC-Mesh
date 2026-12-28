@@ -246,11 +246,11 @@ extern "C" int tests(unsigned id){
         if(id==43)r.rx({0x42,11,0xd0,5,58,0x30,0x16,1,0,0,0,0,0x80});
         else r.rx({0x42,11,0xd0,5,58,0x30,0x16,1,0,0,0,0,0x81});
         r.tick(1000);
-        CHECK(!b.powerOn&&!c.powered()&&b.writes==2&&c.idle.done&&c.status()==Idle);
+        CHECK(b.powerOn==(id==33||id==44)&&c.powered()==b.powerOn&&b.writes==2&&c.idle.done&&c.status()==Idle);
         CHECK(c.idle.value.millivolts==((id==33||id==44)?12310:0));
         c.idle.done=false;CHECK(!c.readIdle(now));r.tick(20000);
         if(id==44){CHECK(c.readIdle(now));c.command(Heat,now);CHECK(c.state==Quiet&&!c.idle.busy());r.tick(16000);CHECK(b.writes==2);}
-        else CHECK(!b.powerOn&&b.writes==2);
+        else {r.tick(24000);CHECK(!b.powerOn&&!c.powered()&&b.writes==2);}
         break;
     }
     case 45: case 46: case 47: case 48: case 49: {
@@ -422,7 +422,7 @@ extern "C" int tests(unsigned id){
         r.tick(62);r.rx({0x42,11,0xd0,5,58,49,56,0,0,0,0,0,0xaf});
         r.tick(1);
         CHECK(c.idle.done&&c.idle.value.tempPlus50==58&&c.idle.value.millivolts==12600);
-        CHECK(!c.active()&&b.writes==2&&b.powerOn==(id==69));
+        CHECK(!c.active()&&b.writes==2&&b.powerOn&&c.idle.verifiedWake);
         CHECK(c.watch.listening==(id==69));
         c.idle.done=false;r.tick(19998);CHECK(c.idle.coolingDown()&&!c.readIdle(now));
         r.tick(1);CHECK(!c.idle.coolingDown()&&c.readIdle(now));break;
@@ -444,7 +444,7 @@ extern "C" int tests(unsigned id){
         for(unsigned i=0;i<n-1;i++)d[n-1]^=d[i];
         if(id==91)d[n-1]^=1;
         if(id!=92)r.feed(d,n);else r.tick(851);
-        CHECK(c.idle.done&&!c.active()&&!b.powerOn&&b.writes==2);
+        CHECK(c.idle.done&&!c.active()&&b.powerOn==(id<=87)&&b.writes==2);
         if(id<=87)CHECK(c.idle.sample.length==n-5&&!memcmp(c.idle.sample.data,d+4,n-5));
         if(id>=88)CHECK(c.idle.sample.length==0);
         break;
@@ -485,6 +485,77 @@ extern "C" int tests(unsigned id){
         req.version=4;CHECK(!req.wantsRecorderStatus());
         CHECK(!b.writes&&!b.powerOn);
         break;
+    }
+    case 97:case 98:case 99:case 100:case 101:case 102:case 103:case 104:case 105:
+    case 106:case 107:case 108:case 109:case 110:case 111:case 112:case 113:case 114:{
+        // Protocol-only fixtures from the MultiControl and external-controller traces.
+        const uint8_t heat10[]={0x24,5,0x2a,0x21,10,74,0x6a};
+        const uint8_t reply10[]={0x42,5,0xaa,0x21,10,74,0x8c};
+        const uint8_t panel[]={0x34,5,0x2a,0x21,0xff,74,0x8f};
+        if(id==97||id==98){
+            c.command(Heat,now,24,10);r.tick(17000);r.echo();
+            r.tick(789);r.rx({0});r.rx(WakeFrames::INIT);r.tick(383);r.rx(WakeFrames::INIT);
+            r.tick(384);r.rx(WakeFrames::INIT);r.tick(31);r.rx(WakeFrames::PROBE);
+            r.tick(32);r.rx(WakeFrames::ACK);CHECK(c.state==Ready);
+            if(id==97){
+                r.rx(panel);r.rx({0x43,5,0xaa,0x21,0xff,74,0x78});
+                r.tick(15000);CHECK(b.resultCode==Busy&&c.reason==TakenOver&&b.writes==1);break;
+            }
+            r.tick(499);CHECK(b.writes==1);r.tick(33);
+        }else{
+            if(id==107)now=0xffffa000u;
+            if(id==104||id==105||id==113){c.listenOnBoot(now);r.tick(id==113?1199000:20000);}
+            CHECK(c.readIdle(now));r.tick(c.watch.resume?0:17000);CHECK(b.writes==1);
+            // Measured heater reply in the failed R13 attempts must not authorize a start.
+            r.tick(15);r.echo();
+            if(id==106){
+                r.rx({0x42,4,0x7f,0x50,0x11,0x78});CHECK(!c.idle.verifiedWake);
+                c.command(Heat,now);r.tick(17000);CHECK(c.state==Wake&&b.writes==2);break;
+            }
+            // Captured R13 successful read. Times are relative to its first W-Bus TX.
+            r.tick(750);r.rx(WakeFrames::INIT);r.tick(390);r.rx(WakeFrames::INIT);
+            r.tick(375);r.rx(WakeFrames::INIT);r.rx(WakeFrames::PROBE);r.rx(WakeFrames::ACK);
+            r.tick(600);CHECK(b.writes==2&&b.tx[3]==5);r.tick(15);r.echo();
+            r.rx({0x42,11,0xd0,5,0x3c,0x30,0xde,0,0,0,0,0,0x4e});
+            CHECK(c.idle.done&&c.idle.value.millivolts==12510&&c.idle.verifiedWake);
+            c.idle.done=false;c.idle.value=Reading{};c.idle.sample=OneShot{};r.tick(0);
+            if(id==113){CHECK(!b.powerOn&&!c.idle.verifiedWake);break;}
+            if(id==114){r.tick(45000);CHECK(!b.powerOn&&!c.powered()&&b.writes==2);break;}
+            if(id==101)r.rx(panel);
+            if(id==102)c.command(Stop,now);
+            if(id==103)r.tick(1,true);
+            if(id==105)r.rx({0x34});
+            if(id==109){b.clear=false;r.tick(1);b.clear=true;}
+            if(id==111){
+                r.tick(20000);CHECK(c.readIdle(now));r.tick(17000);
+                CHECK(!c.idle.verifiedWake&&b.tx[2]==0x50&&b.writes==3);break;
+            }
+            if(id==100)r.tick(28000);
+            if(id==107)r.tick(27999);
+            if(id==99)r.tick(19132); // 36.132 s from sensor reply to next TX
+            if(id==104)r.tick(17000);
+            c.command(Heat,now,24,10);
+            if(id==104){r.tick(0);}
+            else{
+                r.tick(16999);CHECK(c.state==Quiet&&b.writes==2);
+                if(id==108){r.rx(panel);r.tick(1);CHECK(b.resultCode==Busy&&b.writes==2);break;}
+                if(id==110){b.clear=false;r.tick(1);CHECK(b.resultCode==Busy&&b.writes==2);break;}
+                r.tick(1);
+            }
+            if((id>=100&&id<=103)||id==105||id==109){
+                CHECK(c.state==Wake&&b.writes==3&&b.tx[2]==0x50);break;
+            }
+            CHECK(b.writes==3&&!c.idle.verifiedWake);
+        }
+        CHECK(c.state==Starting&&b.n==7&&!memcmp(b.tx,heat10,7)&&!c.active());
+        if(id==112){
+            r.rx(reply10);CHECK(!c.active());r.tick(1600);
+            CHECK(c.state==Stopping&&b.writes==3);break;
+        }
+        r.echo();r.tick(76);r.rx(reply10);CHECK(c.active()&&b.resultCode==Accepted);
+        r.tick(14924);const uint8_t keep[]={0x24,4,0x44,0x2a,0,0x4e};
+        CHECK(c.state==Keep&&b.n==6&&!memcmp(b.tx,keep,6));
+        r.echo();r.rx({0x42,3,0xc4,0,0x85});CHECK(c.state==Running);break;
     }
     default: return -1;
     }
