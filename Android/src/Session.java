@@ -55,6 +55,10 @@ public final class Session extends Service {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final Alerts alerts=new Alerts();
     private final Local.Commands manual=new Local.Commands();
+    private final ReceiverAccess.Renewal renewal=new ReceiverAccess.Renewal();
+    volatile String bluetoothStatus="";
+    volatile boolean grantConfirmed;
+    private volatile boolean leaveDirect;
     volatile boolean live,ready,busy,active;
     private volatile long next;
     private volatile boolean openingSample=true,retryQueued;
@@ -175,7 +179,9 @@ public final class Session extends Service {
         wireless=i!=null&&i.hasExtra("ble");
         DirectLease lease=i!=null&&i.getBooleanExtra("resumeDirect",false)?DirectLease.restore(this):null;
         if(lease!=null){
-            directTicket=lease.ticket;directUntil=lease.end;
+            directUntil=lease.end;directTicket=lease.ticket;
+        }else if(i!=null&&i.getBooleanExtra("resumeDirect",false)){
+            end("Bluetooth-Freigabe abgelaufen · über XIAO aktivieren");return START_NOT_STICKY;
         }else if(wireless){
             try{
                 BluetoothAdapter a=getSystemService(BluetoothManager.class).getAdapter();
@@ -198,7 +204,7 @@ public final class Session extends Service {
     }
     private synchronized void resetJobs(){
         recorderState=-1;
-        generation++;busy=active=sampling=retryQueued=false;sampleMillis=-1;manual.reset();admin.set(null);
+        grantConfirmed=false;bluetoothStatus="";renewal.reset();generation++;busy=active=sampling=retryQueued=false;sampleMillis=-1;manual.reset();admin.set(null);
         local=null;rssi=0;loRaPercent=-1;remote=signal="–";next=0;
     }
     void end(String message){
@@ -210,7 +216,7 @@ public final class Session extends Service {
         stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();
     }
     private void expired(){
-        if(!live||current!=this||usbSwitch||!recovery.expired(now()))return;
+        if(!live||current!=this||usbSwitch||direct()||!recovery.expired(now()))return;
         boolean ble=wireless;
         end(transport()+" getrennt · Heizstatus unbekannt");
         if(!ble||UsbFlasher.attached(usb))return;
@@ -236,17 +242,33 @@ public final class Session extends Service {
         if((cmd==RECORD_ON||cmd==RECORD_OFF)&&(direct()||UpdateBundle.revision(remote)<13))return;
         if((cmd>=BT_ON)&&(busy||sampling||screen==null||UpdateFlow.verifying()))return;
         if(UpdateFlow.running()||!live||!ready||((cmd==START||cmd==ADJUST)&&(busy||screen==null)))return;
-        if(cmd==BT_ON){
-            DirectLease lease=DirectLease.restore(this);
-            if(lease!=null){
-                ready=false;directUntil=lease.end;directTicket=lease.ticket;
-                return;
-            }
-        }
+        if(cmd==STOP)renewal.reset();
         if(!manual.offer(new Job(cmd,temp,duration,now())))return;
         if(cmd==START||cmd==ADJUST||cmd==STOP||cmd>=BT_ON)busy=true;
         if(screen!=null)screen.render(null);
     }
+    synchronized boolean renewPairing(){
+        if(!live||direct()||!ready||busy||sampling||screen==null||UpdateFlow.running()||
+                UpdateFlow.verifying()||UpdateBundle.revision(remote)<10)return false;
+        Job close=new Job(BT_OFF,24,40,now());
+        renewal.arm(close);
+        if(!manual.offer(close)){renewal.reset();return false;}
+        busy=true;grantConfirmed=false;bluetoothStatus="Alte Freigabe wird geschlossen …";
+        refreshView();return true;
+    }
+    synchronized boolean useDirect(DirectLease access){
+        if(!live||busy||direct()||usbSwitch||UpdateFlow.running()||UpdateFlow.verifying()||
+           ReceiverAccess.remaining(access.end,now())==0)return false;
+        ready=false;leaveDirect=false;directUntil=access.end;directTicket=access.ticket;
+        DirectLease.preferDirect(this,true);
+        ui.removeCallbacks(deadline);refreshView();return true;
+    }
+    synchronized boolean useRadio(){
+        if(!live||!direct()||busy||UpdateFlow.running()||UpdateFlow.verifying())return false;
+        DirectLease.preferDirect(this,false);
+        leaveDirect=true;ready=false;pinHint="";refreshView();return true;
+    }
+    boolean leaving(){return leaveDirect;}
     boolean recoveringUsb(){return live&&!direct()&&!wireless&&!ready&&recovery.until!=0;}
     private String transport(){return direct()?"T114 direkt":wireless?"Bluetooth":"USB";}
     private UsbDevice findUsb(){
@@ -275,25 +297,32 @@ public final class Session extends Service {
         String endMessage="Bluetooth-Fenster beendet";
         long lostAt=now();
         boolean first=true;
-        while(live&&direct()&&now()<directUntil){
+        while(live&&!leaveDirect&&direct()&&now()<directUntil){
             try{
                 update("Verbinde direkt mit T114 …","",null);
-                BluetoothDevice t=UpdateFlow.findReceiver(token.address);
-                if(!live)break;
+                BluetoothDevice t=UpdateFlow.findReceiver(this,token.address);
+                if(!live||leaveDirect||now()>=directUntil)break;
                 if(t.getBondState()!=BluetoothDevice.BOND_BONDED){
-                    if(!first||screen==null||token.pin==null)throw new IOException();
+                    if(!first||screen==null||token.pin==null){
+                        endMessage="Kopplung fehlt · T114 erneut koppeln";break;
+                    }
                     pinHint=token.pin;
                     update("T114 koppeln · PIN im Verbindungsmenü","",null);
-                    SystemClock.sleep(5500);
-                    if(!live||screen==null)break;
+                    for(int i=0;i<22&&live&&!leaveDirect;i++)SystemClock.sleep(250);
+                    if(!live||leaveDirect||screen==null||now()>=directUntil){endMessage="Kopplung unterbrochen";break;}
                     if(t.getBondState()==BluetoothDevice.BOND_NONE&&!t.createBond())throw new IOException();
                     long until=now()+85000;
-                    while(live&&t.getBondState()!=BluetoothDevice.BOND_BONDED&&now()<until)SystemClock.sleep(250);
+                    while(live&&!leaveDirect&&t.getBondState()!=BluetoothDevice.BOND_BONDED&&now()<until&&now()<directUntil)
+                        SystemClock.sleep(250);
+                    if(t.getBondState()!=BluetoothDevice.BOND_BONDED){
+                        endMessage="Kopplung nicht bestätigt · T114 erneut koppeln";break;
+                    }
                     pinHint="";
                 }
                 first=false;
-                if(!live)break;
-                try(BleLink link=new BleLink(this,t,now()+25000,token.proof)){
+                if(!live||leaveDirect||now()>=directUntil)break;
+                try(BleLink link=new BleLink(this,t,Math.min(now()+25000,directUntil),token.proof)){
+                    if(!live||leaveDirect||now()>=directUntil)break;
                     if(directCommands(link)){
                         DirectLease.remove(this);endMessage="T114 Bluetooth ausgeschaltet";break;
                     }
@@ -304,13 +333,15 @@ public final class Session extends Service {
                 boolean uncertain=busy;
                 ready=false;resetJobs();
                 if(uncertain)update("Auftrag unbestätigt · Heizstatus prüfen","Auftrag unbestätigt",null,true);
-                if(now()>=directUntil)break;
-                if(now()-lostAt>=35000L){endMessage="Direktverbindung verloren · Funkstatus prüfen";break;}
+                if(leaveDirect||now()>=directUntil)break;
+                if(now()-lostAt>=35000L){endMessage="Direktverbindung verloren · Freigabe und Kopplung prüfen";break;}
                 SystemClock.sleep(1500);
             }
         }
+        if(leaveDirect)endMessage="Direktverbindung getrennt";
         if(now()>=directUntil)DirectLease.remove(this);
-        pinHint="";ready=false;resetJobs();directTicket=null;
+        if(live)DirectLease.preferDirect(this,false);
+        pinHint="";ready=false;resetJobs();bluetoothStatus=endMessage;leaveDirect=false;directTicket=null;
         java.util.Arrays.fill(token.proof,(byte)0);token.pin=null;
         if(!live)return;
         recovery.good();openingSample=false;
@@ -355,7 +386,7 @@ public final class Session extends Service {
         String lastMessage="";
         java.io.File logs=logDirectory(this);
         boolean repeated=false;
-        while(live&&now()<directUntil){
+        while(live&&!leaveDirect&&now()<directUntil){
             long n=now();
             if(!lock.isHeld())lock.acquire(10800000L);
             if(n-pulse>=30000){pulse=n;refreshView();}
@@ -392,11 +423,11 @@ public final class Session extends Service {
             }
             if(job!=null&&n>=job.deadline)throw new IOException();
             if(job!=null&&job.confirm(n)){
-                if(!live||now()>=directUntil)return false;
+                if(!live||leaveDirect||now()>=directUntil)return false;
                 link.send(job.frame());
             }
             byte[] data=link.directRead();
-            if(data==null||job==null||!live)continue;
+            if(data==null||job==null||!live||leaveDirect)continue;
             long time=now();Result r=job.receive(data,time);
             if(r==null)continue;
             int cmd=job.command;
@@ -411,13 +442,13 @@ public final class Session extends Service {
                 if(UpdateBundle.revision(r.firmware)<10)throw new IOException();
                 remote=r.firmware;
                 Result ticket=directTicket;
-                if(ticket==null||!live)return false;
+                if(ticket==null||!live||leaveDirect)return false;
                 ticket.pin=null;
                 if(!DirectLease.store(this,ticket,directUntil)){
                     ui.post(()->{if(screen!=null)android.widget.Toast.makeText(screen,"T114-Zugang nur für diese Sitzung verfügbar",android.widget.Toast.LENGTH_LONG).show();});
                 }
                 if(UpdateBundle.revision(remote)>=12)archive=new WBusArchive(logs,ticket.address,capture,UpdateBundle.revision(remote)>=13);
-                ready=true;openingSample=true;
+                bluetoothStatus="";ready=true;openingSample=true;
             }
             if(cmd==SAMPLE&&Monitoring.measured(r))sampleMillis=time-sent;
             boolean was=active;active=r.active()||(r.code==3&&was);
@@ -506,13 +537,18 @@ public final class Session extends Service {
                         cable.send(Local.message(wireless?Local.GET:Local.KEEP));
                     }
                     Job task=manual.take();
+                    if(task==null&&job==null)task=renewal.next(n);
                     if(task!=null&&now()>=task.deadline){
-                        busy=false;update("Auftrag abgelaufen · bitte neu bestätigen","",null);continue;
+                        renewal.reset();busy=false;update("Auftrag abgelaufen · bitte neu bestätigen","",null);continue;
                     }
                     if(task!=null && (job==null||job.read()||task.command==STOP)){
                         repeated=retryQueued=false;
                         job=task;sampling=task.command==SAMPLE;openingSample=false;
                         sentAt=now();
+                        if(task.command==BT_ON||task.command==BT_OFF){
+                            grantConfirmed=false;
+                            bluetoothStatus=task.command==BT_ON?"Freigabe angefordert …":"Ausschalten angefordert …";
+                        }
                         update(task.recorder()?"LoRa · warte auf Aufnahmebestätigung …":task.command==BT_ON?"T114 Bluetooth wird freigegeben …":task.command==BT_OFF?"T114 Bluetooth wird beendet …":task==updateRequest?"Freigabe für Firmwareupdate …":task.read()?"Aktualisiere …":task.command==STOP?"Stopp angefordert …":"Warte auf Heizbestätigung …","",null);
                         cable.send(route.toRadio(job.radioFrame(System.currentTimeMillis())));
                     }else if(job==null && n>=next && !UpdateFlow.running()){
@@ -537,7 +573,9 @@ public final class Session extends Service {
                         }
                         if(job==updateRequest){updateLost();job=null;next=0;continue;}
                         if(job.command==BT_ON||job.command==BT_OFF){
-                            job=null;busy=false;next=0;update("T114-Bluetooth unbestätigt · Verbindung prüfen","",null);continue;
+                            renewal.reset();job=null;busy=false;next=0;
+                            bluetoothStatus="Keine Bestätigung · Bluetooth-Status unbekannt";
+                            update(bluetoothStatus,"",null);continue;
                         }
                         if(job.command==INFO){job=null;next=0;update("LoRa · T114 antwortet noch nicht","",null,true);continue;}
                         retryQueued=Monitoring.retry(job.command,null,active,repeated);
@@ -605,13 +643,19 @@ public final class Session extends Service {
                         continue;
                     }
                     if(job.command==BT_ON||job.command==BT_OFF){
-                        busy=false;
+                        boolean reopen=renewal.answered(job,r.code,arrived);
                         if(job.command==BT_ON&&r.code==1&&r.proof!=null){
-                            ready=false;directUntil=now()+DirectLease.WINDOW;directTicket=r;return;
-                        }
-                        boolean off=job.command==BT_OFF&&r.code==1;
-                        if(off)DirectLease.remove(this);
-                        job=null;next=0;update(off?"T114 Bluetooth aus":"Bluetooth-Freigabe abgelehnt","",null);continue;
+                            // The grant belongs to the receiver, not to the app's selected transport.
+                            DirectLease.preferDirect(this,false);
+                            boolean saved=DirectLease.store(this,r,sentAt+DirectLease.WINDOW);
+                            grantConfirmed=true;
+                            bluetoothStatus=saved?"Bestätigt · für die Kopplung „Bluetooth direkt“ wählen":"Freigabe nur für diese App-Sitzung";
+                        }else if(job.command==BT_OFF&&r.code==1){
+                            DirectLease.remove(this);
+                            bluetoothStatus=reopen?"Neue Freigabe wird vorbereitet …":"Aus bestätigt";
+                        }else bluetoothStatus="Abgelehnt · bei bestehender Freigabe zuerst deaktivieren";
+                        job=null;busy=reopen;next=reopen?arrived+1800:0;
+                        update("T114 Bluetooth · "+bluetoothStatus,"",null);continue;
                     }
                     if(job.command==INFO && UpdateFlow.verifying()&&!UpdateFlow.isSender())UpdateFlow.confirm(r.firmware);
                     if(job.command==SAMPLE&&Monitoring.measured(r))sampleMillis=arrived-sentAt;

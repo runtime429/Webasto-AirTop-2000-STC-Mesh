@@ -159,7 +159,7 @@ final class UpdateFlow {
                 boolean recording=s!=null&&s.radioRecording();
                 t.setText(recording?"T114 · zuerst Aufnahme beenden":"Bluetooth · T114"+(tr==r?" R"+r+" erneut installieren":" aktualisieren"));
                 x.setText("Bluetooth · XIAO"+(xr==r?" R"+r+" erneut installieren":" aktualisieren"));
-                hint.setText("Nur bei beendeter Heizung und nach dem Nachlauf aktualisieren. Stromversorgung aufrechterhalten.\n\nUSB · Nur ein Board am Prüfstand anschließen und zweimal Reset drücken. Bei R8 beide Boards einzeln per USB aktualisieren, anschließend das Paar neu einrichten.\n\nBluetooth · Ab R9. Mit dem XIAO verbinden, für das Sender-Update per Bluetooth. Vor dem T114-Update Aufnahme beenden und T114-Direktfenster schließen.");
+                hint.setText("Nur bei beendeter Heizung und nach dem Nachlauf aktualisieren. Stromversorgung aufrechterhalten.\n\nUSB · Nur ein Board am Prüfstand anschließen und zweimal Reset drücken. Bei R8 beide Boards einzeln per USB aktualisieren, anschließend das Paar neu einrichten.\n\nBluetooth · Ab R9. Mit dem XIAO verbinden, für das Sender-Update per Bluetooth. Vor dem T114-Update Aufnahme beenden und unter „Bluetooth am T114“ auf „Deaktivieren“ tippen. Der Wechsel zu LoRa allein lässt die Freigabe bestehen.");
                 t.setEnabled(ok&&!recording&&tr>=9&&tr<=r);x.setEnabled(ok&&s.wireless&&xr>=9&&xr<=r);
                 file.setEnabled(stage==0&&!importing);github.setEnabled(stage==0&&!importing);
                 retry.setVisibility(prefs().contains("retry")?View.VISIBLE:View.GONE);
@@ -218,8 +218,9 @@ final class UpdateFlow {
         launch(address,false);
         SystemClock.sleep(2200);
     }
-    static BluetoothDevice findReceiver(String address)throws Exception {
-        BluetoothAdapter adapter=app.getSystemService(BluetoothManager.class).getAdapter();
+    static BluetoothDevice findReceiver(Context context,String address)throws Exception {
+        BluetoothManager manager=context.getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter=manager==null?null:manager.getAdapter();
         if(adapter==null||!adapter.isEnabled())throw new IOException();
         BluetoothLeScanner scanner=adapter.getBluetoothLeScanner();
         if(scanner==null)throw new IOException();
@@ -246,7 +247,7 @@ final class UpdateFlow {
         new Thread(()->{
             BluetoothGatt g=null;
             try{
-                BluetoothDevice d=findReceiver(reply.address);
+                BluetoothDevice d=findReceiver(app,reply.address);
                 if(d.getBondState()!=BluetoothDevice.BOND_BONDED){
                     displayPin="\nEinmal-PIN für Android   "+reply.pin;
                     state("PIN merken und im Android-Kopplungsdialog eingeben.");

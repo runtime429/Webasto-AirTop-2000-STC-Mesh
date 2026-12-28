@@ -1,8 +1,12 @@
 # Webasto-AirTop-2000-STC-Mesh
 
+## Android 0.24 · Bluetooth am T114 und Verbindung der App
+
+**Aktivieren · 6 h** öffnet die Freigabe am T114. Die App bleibt dabei auf LoRa. Unter **Verbindung der App** kannst du anschließend zwischen **Bluetooth direkt** und **LoRa über XIAO** wechseln, ohne die Freigabe zu beenden. **T114 neu koppeln** hilft bei Problemen mit einer alten Smartphone-Kopplung. [Schritt für Schritt mit Android 0.24](Android/RELEASE.md#t114-mit-dem-smartphone-verbinden)
+
 ## Android 0.23 · APK herunterladen und später installieren
 
-Die App lädt das Update auch während des Verbindungsaufbaus, einer Aufnahme oder des Heizbetriebs. Falls die Installation warten muss, zeigt sie den Grund an. Unter **Firmware & Updates → Geprüfte APK installieren** lässt sich die Installation nachholen. Wenn eine ältere App den Download bereits vor dem Start sperrt, die [APK direkt herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.23/AirTop-Mesh-0.23.apk) und nach dem laufenden Vorgang über die bestehende App installieren. Die Firmware bleibt auf R15.
+Die App lädt das Update auch während des Verbindungsaufbaus, einer Aufnahme oder des Heizbetriebs. Falls die Installation warten muss, zeigt sie den Grund an. Unter **Firmware & Updates → Geprüfte APK installieren** lässt sich die Installation nachholen. Wenn eine ältere App den Download bereits vor dem Start sperrt, die [APK direkt herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.24/AirTop-Mesh-0.24.apk) und nach dem laufenden Vorgang über die bestehende App installieren. Die Firmware bleibt auf R15.
 
 ## Kurze Aufweckantwort und Bluetooth-Update · R15 und Android 0.22
 
@@ -20,7 +24,7 @@ Die Bluetooth-Freigabe endet nach sechs Stunden. Der Mitschnitt läuft weiter, b
 
 **Praxistest steht aus.** Die echte Bluetooth-Verbindung, USB- und Bluetooth-Updates sowie der Mitschnitt am Fahrzeug sind noch zu prüfen.
 
-[Android-App 0.23](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.23/AirTop-Mesh-0.23.apk) · [Signiertes Firmwarepaket R15](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.23/w447.ota) · [Updateablauf und Kompatibilität](Android/RELEASE.md)
+[Android-App 0.24](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.24/AirTop-Mesh-0.24.apk) · [Signiertes Firmwarepaket R15](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.24/w447.ota) · [Updateablauf und Kompatibilität](Android/RELEASE.md)
 
 Ab Version 0.17 prüft die App beim Start auf neuere stabile Releases und öffnet nach dem Download die Android-Installation. Die APK enthält keine Board-Firmware. Für die direkte T114-Verbindung und Diagnose ist mindestens R10 erforderlich. Der Ringspeicher ist ab T114 R12 verfügbar. Die dauerhafte Aufnahme erfordert App 0.21 und mindestens T114 R13.
 
@@ -47,13 +51,13 @@ Fernbedienung und Telemetrie für die **Webasto Air Top 2000 STC** über Meshtas
 - Der T114 überwacht vor dem Fernstart den W-Bus. 17 Sekunden Ruhe sind die gewählte Reserve im Projekt. Sie schließen einen extern gestarteten Heizzyklus oder Nachlauf nicht sicher aus.
 - Die App kann beide Boards einzeln per USB oder Bluetooth aktualisieren. [Anleitung für Firmwareupdates](R10.md) · Für R15 die Dateien aus dem aktuellen Release verwenden.
 
-**[Offizielles Release R15 · Android 0.23](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r15-android-v0.23) · Praxistest steht aus**
+**[Offizielles Release R15 · Android 0.24](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r15-android-v0.24) · Praxistest steht aus**
 
 Mit [T114-Bluetooth und Diagnose](R10.md) kann das Handy nach der Freigabe über den XIAO sechs Stunden direkt mit dem T114 kommunizieren. Die App bietet unter **Firmware & Updates** eine eigene Suche nach neueren stabilen APKs an. Die lokalen Builds und Emulatortests sind bestanden. Die Prüfung mit den echten Geräten und der Heizung steht aus.
 
 ## Von R8 auf R15
 
-R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R15 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die neuen Funktionen Android 0.23 und beide R15-Firmwares gemeinsam am Prüfstand einrichten.
+R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R15 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die neuen Funktionen Android 0.24 und beide R15-Firmwares gemeinsam am Prüfstand einrichten.
 
 ## Einrichten über USB
 

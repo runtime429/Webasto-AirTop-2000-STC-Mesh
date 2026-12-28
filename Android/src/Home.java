@@ -17,8 +17,9 @@ public final class Home extends Activity {
         ORANGE=0xffff913b,PAPER=0xff090c10,WHITE=Color.WHITE,SOFT=0xff202b37,CARD=0xff141b24;
     private LinearLayout body;
     private TextView brand,status,actual,target,remaining,voltage,flame,reception,details;
-    private Button connection,start,stop,pair,list,disconnect,hours,faults,closeRemote;
-    private Switch t114Switch,debugSwitch;
+    private Button connection,start,stop,pair,list,disconnect,hours,faults,radioRoute,bleRoute,btOn,btOff,repair;
+    private Switch debugSwitch;
+    private TextView grantStatus,routeStatus;
     private TextView debugStatus;
     private Button recordings;
     private String saveLog;
@@ -26,29 +27,95 @@ public final class Home extends Activity {
         if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle(cmd==Wire.HOURS?"Betriebsstunden":"Fehlerspeicher")
             .setMessage(text).setPositiveButton("Schließen",null).show();
     }
-    void toggleDirect(){
+    private void hint(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
+    private boolean switchingAllowed(){
+        return !UsbSetup.open&&!UpdateFlow.running()&&!UpdateFlow.verifying()&&pending==null;
+    }
+    private void changeBluetooth(boolean on){
         Session s=Session.current;
-        boolean on=s!=null&&s.direct();
-        t114Switch.setChecked(on);
-        if(s==null||!s.ready||s.busy||s.sampling)return;
-        if(!on){
-            if(Build.VERSION.SDK_INT>=31&&(checkSelfPermission("android.permission.BLUETOOTH_SCAN")!=0||
-                 checkSelfPermission("android.permission.BLUETOOTH_CONNECT")!=0)){
-                requestPermissions(new String[]{"android.permission.BLUETOOTH_SCAN","android.permission.BLUETOOTH_CONNECT"},85);return;
-            }
-            if(Build.VERSION.SDK_INT<31&&checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")!=0){
-                requestPermissions(new String[]{"android.permission.ACCESS_FINE_LOCATION"},85);return;
-            }
-            android.bluetooth.BluetoothAdapter a=getSystemService(android.bluetooth.BluetoothManager.class).getAdapter();
-            if(a==null||!a.isEnabled()){Toast.makeText(this,"Bitte Bluetooth einschalten",Toast.LENGTH_LONG).show();return;}
-        }
-        new AlertDialog.Builder(this).setTitle(on?"T114 Bluetooth beenden?":DirectLease.present(this)?"Mit T114 erneut verbinden?":"T114 Bluetooth für 6 Stunden aktivieren?")
-            .setMessage(on?(UpdateBundle.revision(s.remote)>=13&&s.capture.recording?"Die Aufnahme läuft weiter, bis du sie ausschaltest. Die App versucht, den XIAO wieder zu verbinden.":"Der Heizzyklus läuft weiter. Die App versucht, den XIAO wieder zu verbinden."):
-                DirectLease.present(this)?"Das bestehende Zeitfenster läuft weiter.":
-                "Den XIAO bis zur Bestätigung „T114 direkt“ eingeschaltet lassen. Danach genügt die Nähe zum T114. Das Fenster endet automatisch nach sechs Stunden.")
-            .setNegativeButton("Abbrechen",null).setPositiveButton(on?"Beenden":"Aktivieren",(dialog,id)->{
-                if(s==Session.current&&on==s.direct())s.request(on?Wire.BT_OFF:Wire.BT_ON,24,40);
+        if(s==null||!s.ready||s.busy||s.sampling||!switchingAllowed())return;
+        final boolean direct=s.direct();
+        new AlertDialog.Builder(this).setTitle(on?"Bluetooth am T114 aktivieren?":"Bluetooth am T114 deaktivieren?")
+            .setMessage(on?"Sechs Stunden ab Freigabe. Die App bleibt über den XIAO auf LoRa. Für eine direkte Verbindung anschließend „Bluetooth direkt“ wählen.":
+                "Die Freigabe endet für alle Smartphones. Die Heizung läuft unabhängig weiter."+
+                (direct?" Die App versucht, über den XIAO zu LoRa zurückzukehren.":""))
+            .setNegativeButton("Abbrechen",null).setPositiveButton(on?"Aktivieren":"Deaktivieren",(d,w)->{
+                if(s==Session.current&&s.ready&&!s.busy&&!s.sampling&&direct==s.direct()&&switchingAllowed())
+                    s.request(on?Wire.BT_ON:Wire.BT_OFF,24,40);
+                else hint("Verbindung oder Auftrag hat sich geändert. Bitte erneut versuchen.");
             }).show();
+    }
+    private void route(boolean direct){
+        Session s=Session.current;
+        if(!switchingAllowed()||(s!=null&&s.busy)){hint("Bitte laufenden Vorgang abwarten.");return;}
+        if(!direct){
+            if(s==null){DirectLease.preferDirect(this,false);useUsb(true);}
+            else if(s.direct()&&!s.useRadio())hint("Wechsel zu LoRa noch nicht möglich.");
+            return;
+        }
+        if(s!=null&&s.direct())return;
+        String[] permissions=Build.VERSION.SDK_INT>=31?
+            new String[]{"android.permission.BLUETOOTH_SCAN","android.permission.BLUETOOTH_CONNECT"}:
+            new String[]{"android.permission.ACCESS_FINE_LOCATION"};
+        for(String p:permissions)if(checkSelfPermission(p)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(permissions,85);return;
+        }
+        android.bluetooth.BluetoothManager manager=getSystemService(android.bluetooth.BluetoothManager.class);
+        android.bluetooth.BluetoothAdapter a=manager==null?null:manager.getAdapter();
+        if(a==null||!a.isEnabled()){hint("Bluetooth am Smartphone einschalten.");return;}
+        DirectLease lease=DirectLease.restore(this);
+        if(lease==null){hint("T114 zuerst über den XIAO freigeben.");diagnostics();return;}
+        if(s!=null){
+            bluetooth.cancel("");
+            if(!s.useDirect(lease))hint("Direktverbindung noch nicht möglich.");
+        }else{
+            DirectLease.preferDirect(this,true);
+            startForegroundService(new Intent(this,Session.class).putExtra("resumeDirect",true).putExtra("task",getTaskId()));
+        }
+    }
+    private void renew(){
+        Session s=Session.current;
+        if(s==null||s.direct()||!s.ready){
+            new AlertDialog.Builder(this).setTitle("T114 neu koppeln")
+                .setMessage("XIAO einschalten und mit der App über LoRa verbinden. Die Bluetooth-Freigabe am T114 bleibt beim Wechsel erhalten. Danach erneut „T114 neu koppeln“ wählen.")
+                .setNegativeButton("Schließen",null).setPositiveButton("LoRa wählen",(d,w)->route(false)).show();return;
+        }
+        AlertDialog guide=new AlertDialog.Builder(this).setTitle("T114 neu koppeln")
+            .setMessage("1. In Android nur „W447-T114“ entkoppeln, falls vorhanden. „w447-webasto“ ist der XIAO und bleibt gekoppelt.\n\n2. Zurück in die App wechseln und „Neue PIN“ wählen. Der XIAO beendet die bisherige Freigabe für alle Handys und öffnet ein neues 6-Stunden-Fenster.\n\n3. Nach der Bestätigung „Bluetooth direkt“ wählen und die angezeigte PIN in Android eingeben.")
+            .setNegativeButton("Abbrechen",null).setNeutralButton("Android öffnen",null)
+            .setPositiveButton("Neue PIN",null).show();
+        guide.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(s!=Session.current||s.direct()){guide.dismiss();hint("LoRa über XIAO erneut wählen.");return;}
+            if(!switchingAllowed()||!s.ready||s.busy||s.sampling){
+                hint("Erst die LoRa-Verbindung und laufende Abfragen abwarten.");return;
+            }
+            if(UpdateBundle.revision(s.remote)<10){hint("Warte auf T114 ab R10.");return;}
+            if(Build.VERSION.SDK_INT>=31&&checkSelfPermission("android.permission.BLUETOOTH_CONNECT")!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT"},86);return;
+            }
+            DirectLease old=DirectLease.restore(this);
+            try{
+                android.bluetooth.BluetoothAdapter a=getSystemService(android.bluetooth.BluetoothManager.class).getAdapter();
+                if(a==null||!a.isEnabled()){hint("Bluetooth am Smartphone einschalten.");return;}
+                if(old!=null&&a.getRemoteDevice(old.ticket.address).getBondState()!=android.bluetooth.BluetoothDevice.BOND_NONE){
+                    hint("„W447-T114“ zuerst in Android entkoppeln.");return;
+                }
+            }catch(RuntimeException e){hint("Bluetooth-Berechtigung prüfen.");return;}
+            if(s.renewPairing())guide.dismiss();else hint("Bitte laufende Abfrage abwarten.");
+        });
+        guide.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{
+                try{startActivity(new Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS));}
+                catch(ActivityNotFoundException e){hint("Android-Einstellungen → Bluetooth öffnen.");}
+            });
+    }
+    private void choices(Button a,Button b){
+        LinearLayout row=group(LinearLayout.HORIZONTAL,0,0);
+        for(Button button:new Button[]{a,b}){single(button,11,16);button.setMinHeight(dp(50));}
+        cell(row,a,1);row.addView(new View(this),dp(10),1);cell(row,b,1);add(row,12);
+    }
+    private void selection(Button b,boolean selected,boolean enabled){
+        b.setSelected(selected);b.setEnabled(enabled);b.setAlpha(enabled||selected?1f:0.43f);
+        b.setBackground(border(selected?0xff075a91:SOFT,selected?BLUE:0xff596472,8));
     }
     private ImageView refresh;
     private Pairing bluetooth;
@@ -240,7 +307,7 @@ public final class Home extends Activity {
         stop=action("Heizung starten",R.drawable.v_power,false,12,v->{
             Session s=Session.current;if(s!=null&&s.active)stopDialog();else settings();
         });
-        connection=action("Mit w447-webasto verbinden",0,false,12,v->connect());
+        connection=action("Verbindung herstellen",0,false,12,v->connect());
         grant=action("USB erneut freigeben",0,false,12,v->{usbDeclined=false;useUsb(false);});
         status=title("",14,MUTED,11);center(status);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         lastReading=title("",12,0xff9aabbe,12);center(lastReading);lastReading.setLineSpacing(dp(3),1);
@@ -254,11 +321,20 @@ public final class Home extends Activity {
         shortGaps.setOnCheckedChangeListener((b,on)->chart.invalidate());
         title("Wo Messwerte fehlen, ist die Linie unterbrochen. Für eine maßstabsgetreue Zeitachse die Verkürzung ausschalten. Der Verlauf bleibt nur für diese Sitzung erhalten.",14,MUTED,9);
         header(menu,"Mein Vito");inset();
-        TextView title=serif("Verbindung",26);add(title,20);
-        details=title("",15,MUTED,15);details.setLineSpacing(dp(6),1);
-        t114Switch=new Switch(this);t114Switch.setText("T114 BT aktivieren");t114Switch.setTextColor(INK);
-        t114Switch.setTextSize(17);t114Switch.setMinHeight(dp(52));t114Switch.setSwitchPadding(dp(12));
-        t114Switch.setOnClickListener(v->toggleDirect());add(t114Switch,14);
+        TextView title=serif("Verbindung der App",24);add(title,20);
+        routeStatus=title("",15,BLUE,10);
+        radioRoute=control("LoRa über XIAO",WHITE,SOFT,EDGE,8,v->route(false));
+        bleRoute=control("Bluetooth direkt",WHITE,SOFT,EDGE,8,v->route(true));
+        choices(radioRoute,bleRoute);
+        details=title("",14,MUTED,12);details.setLineSpacing(dp(4),1);
+        line(20);title("Bluetooth am T114",19,INK,18);
+        grantStatus=title("",15,MUTED,9);
+        btOn=control("Aktivieren · 6 h",WHITE,SOFT,EDGE,8,v->changeBluetooth(true));
+        btOff=control("Deaktivieren",WHITE,SOFT,EDGE,8,v->changeBluetooth(false));
+        choices(btOn,btOff);
+        repair=action("T114 neu koppeln",0,false,10,v->renew());
+        title("Die Freigabe bleibt beim Wechsel zu LoRa bestehen.",14,MUTED,10);
+        line(20);title("Aufnahme und Diagnose",19,INK,18);
         debugSwitch=new Switch(this);
         debugSwitch.setText("W-Bus-Debug");debugSwitch.setTextColor(INK);
         debugSwitch.setTextSize(17);debugSwitch.setMinHeight(dp(52));debugSwitch.setSwitchPadding(dp(12));
@@ -271,7 +347,7 @@ public final class Home extends Activity {
             if(!requested){s.requestCapture(false);return;}
             boolean ring=UpdateBundle.revision(s.remote)>=12;
             new AlertDialog.Builder(this).setTitle(ring?"W-Bus und LoRa aufzeichnen?":"W-Bus aufzeichnen?")
-                .setMessage(radio?"Der XIAO startet die Aufnahme über LoRa. Sie läuft ohne Bluetooth und nach einem Neustart weiter, bis du sie ausschaltest. Der Busadapter bleibt wach und verbraucht Strom. Alte Daten werden überschrieben. Zum Download später T114 BT aktivieren.":
+                .setMessage(radio?"Der XIAO startet die Aufnahme über LoRa. Sie läuft ohne Bluetooth und nach einem Neustart weiter, bis du sie ausschaltest. Der Busadapter bleibt wach und verbraucht Strom. Alte Daten werden überschrieben. Zum Download T114-Bluetooth aktivieren und „Bluetooth direkt“ wählen.":
                     UpdateBundle.revision(s.remote)>=13?"Der T114 zeichnet bis zum manuellen Ausschalten auf, auch nach Bluetooth-Abbruch und Neustart. Der Busadapter bleibt wach und verbraucht Strom. Alte Daten werden überschrieben. Die App holt neue Einträge bei direkter Verbindung als CSV ab.":
                     ring?"Der T114 speichert W-Bus und LoRa-Heizbefehle in einem 128-KiB-Ringspeicher. Alte Daten werden überschrieben. Die Aufnahme läuft auch nach dem Trennen bis zum Ende der Bluetooth-Freigabe weiter. Der Busadapter bleibt wach. Beim direkten Verbinden holt die App neue Daten automatisch als CSV ab.":
                     "Alle empfangenen Bytes und eigenen Sendungen werden mit Zeitstempel in einer CSV auf diesem Handy gespeichert. Der Busadapter bleibt wach. Die Aufnahme läuft auch bei gesperrtem Bildschirm und endet beim Trennen. Die Heizung bleibt bedienbar.")
@@ -284,13 +360,11 @@ public final class Home extends Activity {
         recordings=action("W-Bus- und LoRa-Mitschnitte",0,false,10,v->BusFiles.list(this));
         hours=action("Betriebsstunden lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.HOURS,24,40);});
         faults=action("Fehlerspeicher lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.ERRORS,24,40);});
-        closeRemote=action("T114 BT über LoRa beenden",0,false,10,v->{
-            Session s=Session.current;if(s!=null&&!s.direct())s.request(Wire.BT_OFF,24,40);
-        });
+        line(20);title("Einrichtung und Updates",19,INK,18);
         action("Gerätepaar über USB einrichten",0,true,17,v->UsbSetup.show(this));
         action("Firmware & Updates",0,true,17,v->UpdateFlow.show(this));
-        pair=action("Bluetooth über USB einrichten",0,true,20,v->bluetooth.start());
-        list=action("Kopplungen verwalten",0,false,12,v->bluetooth.manage());
+        pair=action("XIAO per USB koppeln",0,true,20,v->bluetooth.start());
+        list=action("XIAO-Kopplungen verwalten",0,false,12,v->bluetooth.manage());
         emergency=action("Stopp anfordern",R.drawable.v_power,false,12,v->stopDialog());
         disconnect=action("Überwachung beenden",0,false,12,v->{if(Session.current!=null)connect();back();});
         line(25);title("Bei Hintergrundabbrüchen unter Xiaomi im Akkumenü „Keine Einschränkungen“ wählen. Zum Minimieren die Home-Taste verwenden.",14,MUTED,18);
@@ -420,7 +494,7 @@ public final class Home extends Activity {
         if(UpdateFlow.usbRunning())return;
         if(UsbSetup.open||(Session.current!=null&&Session.current.direct()))return;
         if(pending!=null)return;
-        if(fallback&&Session.current==null&&DirectLease.present(this)){
+        if(fallback&&Session.current==null&&DirectLease.preferred(this)){
             if(DirectLease.restore(this)!=null){
                 startForegroundService(new Intent(this,Session.class).putExtra("resumeDirect",true).putExtra("task",getTaskId()));return;
             }
@@ -472,7 +546,7 @@ public final class Home extends Activity {
         status.setVisibility(label.isEmpty()?View.GONE:View.VISIBLE);status.setText(label);
         state.setText(active?"Aktiv":idle?"Inaktiv":"–");state.setTextColor(active?FIRE:MUTED);
         warmth.setVisibility(active?View.VISIBLE:View.GONE);
-        transport.setText(!ready?"Offline":s.direct()?"T114":s.wireless?"Bluetooth":"USB-C");
+        transport.setText(!ready?"Offline":s.direct()?"T114 BT":s.wireless?"XIAO BT":"USB-C");
         linkSymbol.setImageResource(ready&&!s.direct()&&!s.wireless?R.drawable.v_usb:R.drawable.v_bt);
         linkSymbol.setColorFilter(ready?BLUE:MUTED);
         int percent=ready?s.loRaPercent:-1;
@@ -538,20 +612,35 @@ public final class Home extends Activity {
             !supported?"Benötigt T114 direkt mit R11 oder neuer":
             s.capture.message.isEmpty()?"CSV pro Sitzung · auch bei gesperrtem Bildschirm":s.capture.message);
         recordings.setEnabled(!UpdateFlow.running());
-        t114Switch.setChecked(direct);
-        t114Switch.setEnabled(can&&(direct||UpdateBundle.revision(s.remote)>=10));
-        t114Switch.setText(direct?"T114 BT · "+s.minutesLeft()+" min":DirectLease.present(this)?"T114 BT erneut verbinden":"T114 BT aktivieren");
+        boolean returning=direct&&s.leaving();
+        boolean switchable=switchingAllowed()&&(s==null||(!s.busy&&!returning));
+        long left=direct?s.minutesLeft():DirectLease.minutes(this);
+        boolean granted=left>0;
+        selection(radioRoute,s!=null&&(!direct||returning),switchable&&(s==null||direct));
+        selection(bleRoute,direct&&!returning,switchable&&!direct&&granted);
+        routeStatus.setText(s==null?"Offline · XIAO für LoRa verbinden":returning?"Wechsle zu LoRa …":
+            direct?(linked?"Bluetooth direkt · T114 verbunden":"Bluetooth direkt · verbinde …"):
+            linked?"LoRa über XIAO · "+(s.wireless?"Handy per Bluetooth":"Handy per USB"):"LoRa · verbinde mit XIAO …");
+        boolean supportedBT=linked&&(direct||UpdateBundle.revision(s.remote)>=10);
+        String grant=granted?"Freigabe · noch ca. "+left+" min":"Keine gültige Freigabe auf diesem Handy";
+        if(s!=null&&!s.bluetoothStatus.isEmpty()&&!direct&&(!s.grantConfirmed||granted))grant+="\n"+s.bluetoothStatus;
+        if(!linked&&!direct)grant+="\nZum Aktivieren XIAO verbinden.";
+        else if(linked&&!supportedBT)grant+="\nWarte auf T114 ab R10.";
+        else if(linked&&s.sampling)grant+="\nMessung läuft …";
+        grantStatus.setText(grant);
+        enable(btOn,supportedBT&&can&&!direct&&!granted);
+        enable(btOff,supportedBT&&can);
+        enable(repair,switchable);
+        if(direct&&!s.pinHint.isEmpty())routeStatus.setText("W447-T114 · PIN  "+s.pinHint);
         for(Button b:new Button[]{hours,faults}){b.setVisibility(direct?View.VISIBLE:View.GONE);b.setEnabled(can);}
-        closeRemote.setVisibility(!direct&&linked&&UpdateBundle.revision(s.remote)>=10?View.VISIBLE:View.GONE);
-        closeRemote.setEnabled(can);
         boolean available=!direct&&s!=null&&!s.wireless&&s.ready&&info!=null;
         pair.setVisibility(available?View.VISIBLE:View.GONE);list.setVisibility(available?View.VISIBLE:View.GONE);
         if(s==null){
-            details.setText("Ersteinrichtung mit USB-Datenkabel. Danach verbindet sich die App beim Öffnen automatisch. USB hat Vorrang.");
+            details.setText("LoRa nutzt den XIAO per USB oder Bluetooth. Für Bluetooth direkt ist eine T114-Freigabe nötig.");
             displayed=null;bluetooth.cancel("");return;
         }
         if(direct){
-            details.setText(!s.pinHint.isEmpty()?"Einmal-PIN für W447-T114    "+s.pinHint+"\nIm Android-Kopplungsdialog eingeben.":
+            details.setText(!s.pinHint.isEmpty()?"PIN im Android-Kopplungsdialog eingeben.":
                 (linked?"T114 direkt · "+s.remote+"\nXIAO kann ausgeschaltet werden. Diagnose nur lesend.":"Verbinde direkt mit W447-T114 …"));
             return;
         }
@@ -597,10 +686,12 @@ public final class Home extends Activity {
     public void onRequestPermissionsResult(int code,String[] p,int[] grants){
         super.onRequestPermissionsResult(code,p,grants);
         if(code==41){permissionPending=false;tryOpening();return;}
-        if(code!=43&&code!=44)return;
+        if(code==86){hint(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED?
+            "Jetzt „Neue PIN“ wählen.":"Bluetooth-Freigabe fehlt.");return;}
+        if(code!=43&&code!=44&&code!=85)return;
         if(grants.length==0)return;
         for(int g:grants)if(g!=PackageManager.PERMISSION_GRANTED){showNotice("Bluetooth-Freigabe fehlt");return;}
-        if(code==43)bluetooth.connect();else bluetooth.start();
+        if(code==85)route(true);else if(code==43)bluetooth.connect();else bluetooth.start();
     }
     protected void onStart(){super.onStart();Session.screen=this;autoOpen=pending==null;render(null);}
     protected void onPause(){isResumedHere=false;super.onPause();}
