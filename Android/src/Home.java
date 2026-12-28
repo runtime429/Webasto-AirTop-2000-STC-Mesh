@@ -604,7 +604,7 @@ public final class Home extends Activity {
     }
     protected void onStart(){super.onStart();Session.screen=this;autoOpen=pending==null;render(null);}
     protected void onPause(){isResumedHere=false;super.onPause();}
-    protected void onResume(){super.onResume();isResumedHere=true;tryOpening();if(pending!=null){UsbDevice d=usb.getDeviceList().get(pending);if(d==null)pending=null;else if(usb.hasPermission(d))open();}
+    protected void onResume(){super.onResume();isResumedHere=true;tryOpening();releases.resumed();if(pending!=null){UsbDevice d=usb.getDeviceList().get(pending);if(d==null)pending=null;else if(usb.hasPermission(d))open();}
         else if(Session.current!=null&&Session.current.wireless)useUsb(false);}
     protected void onStop(){if(Session.screen==this)Session.screen=null;super.onStop();}
     @Override public void onWindowFocusChanged(boolean focus){

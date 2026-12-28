@@ -1,5 +1,5 @@
 package de.vito.fernwaerme;
-import java.io.IOException;
+import java.io.*;
 import java.security.*;
 
 final class ApkAsset {
@@ -22,6 +22,20 @@ final class ApkAsset {
     boolean newer(String installed){
         long v=ApkVersion.installed(installed);
         return v>=0 && version>v;
+    }
+    // A cached APK still has to pass the current release digest and Android package checks.
+    interface Fetcher { byte[] fetch(String url,int limit)throws IOException; }
+    byte[] obtain(File cache,Fetcher network)throws IOException,GeneralSecurityException{
+        if(cache.isFile()&&cache.length()==size){
+            try{
+                byte[] local=UpdateBundle.read(new FileInputStream(cache),size);
+                check(local);
+                return local;
+            }catch(IOException ignored){} // Cache evicted, stale or damaged.
+        }
+        byte[] raw=network.fetch(url,size);
+        check(raw);
+        return raw;
     }
     void check(byte[] apk)throws GeneralSecurityException,IOException{
         if(apk.length!=size)throw new IOException();

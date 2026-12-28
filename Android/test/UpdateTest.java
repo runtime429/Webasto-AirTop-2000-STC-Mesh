@@ -8,7 +8,32 @@ final class UpdateTest {
         try{new UpdateBundle(f,k,floor);throw new AssertionError();}
         catch(java.io.IOException|java.security.GeneralSecurityException ok){}
     }
+    private static void apkCache()throws Exception {
+        byte[] raw="abc".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        String tag="r15-android-v0.23",name="AirTop-Mesh-0.23.apk";
+        ApkAsset asset=ApkAsset.choose(null,false,false,tag,"uploaded",name,ApkAsset.PREFIX+tag+"/"+name,
+            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",raw.length);
+        check(asset!=null&&asset.newer("0.21")&&asset.newer("0.22")&&!asset.newer("0.23"));
+        Path cache=Files.createTempFile("airtop-test-", ".apk");
+        try{
+            int[] requests={0};
+            ApkAsset.Fetcher network=(url,limit)->{
+                check(asset.url.equals(url)&&limit==raw.length);requests[0]++;return raw;
+            };
+            check(Arrays.equals(raw,asset.obtain(cache.toFile(),network))&&requests[0]==1);
+            Files.write(cache,raw);
+            check(Arrays.equals(raw,asset.obtain(cache.toFile(),network))&&requests[0]==1);
+            Files.write(cache,new byte[]{1,2,3});
+            check(Arrays.equals(raw,asset.obtain(cache.toFile(),network))&&requests[0]==2);
+            try{asset.obtain(cache.toFile(),(url,limit)->new byte[]{3,2,1});throw new AssertionError();}
+            catch(java.io.IOException expected){}
+            Files.delete(cache);
+            check(Arrays.equals(raw,asset.obtain(cache.toFile(),network))&&requests[0]==3);
+        }finally{Files.deleteIfExists(cache);}
+        System.out.println("PASS APK download, verified cache, corrupt entry, invalid download and eviction");
+    }
     public static void main(String[] args)throws Exception {
+        apkCache();
         String early=DfuStatus.describe(true,15,"Dienste prüfen",-1,4102,0,"SERVICE NOT FOUND");
         check(early.contains("T114 · R15")&&early.contains("Dienste prüfen")&&early.contains("4102")
             &&early.contains("SERVICE NOT FOUND")&&early.contains("Noch keine Prozentmeldung")&&!early.contains("0 %"));
