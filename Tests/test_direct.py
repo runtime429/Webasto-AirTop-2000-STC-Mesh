@@ -23,6 +23,8 @@ stub=r'''
 #define NRF_SUCCESS 0
 #define __DMB() __asm__ volatile ("dmb")
 static uint32_t clockMs;
+static bool tracing=false;
+void traceBluetooth(bool enabled){tracing=enabled;}
 uint32_t millis(){return clockMs;}
 static uint8_t level=3;
 struct ble_gap_conn_sec_t {struct {uint8_t sm,lv;} sec_mode;uint8_t encr_key_size;};
@@ -95,7 +97,7 @@ extern "C" int tests(){
     incoming(0,nullptr,packet,40);CHECK(!directTake(frame));
     packet[0]=42;level=2;incoming(0,nullptr,packet,40);CHECK(!directTake(frame));
     level=3;incoming(0,nullptr,packet,39);CHECK(!directTake(frame));
-    incoming(0,nullptr,packet,40);CHECK(directTake(frame)&&frame[0]==87&&!directTake(frame));
+    incoming(0,nullptr,packet,40);CHECK(directTake(frame)&&frame[0]==87&&!directTake(frame)&&directConnected());
     control(0,nullptr,ota,16);CHECK(approved==BLE_CONN_HANDLE_INVALID);
     uint8_t cmd;uint32_t id;
     webasto::WBusDebug capture;

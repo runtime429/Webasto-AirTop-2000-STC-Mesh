@@ -124,7 +124,8 @@ public final class Home extends Activity {
     private Cockpit.Line countdown;
     private Cockpit.Stage vehicle;
     private Bars bars;
-    private Chart chart;
+    private SensorChart chart;
+    private TextView power;
     private Switch shortGaps;
     private TextView lastReading;
     private Button grant;
@@ -302,6 +303,8 @@ public final class Home extends Activity {
         flame=text("Flamme –",14,INK);flame.setPadding(dp(10),0,0,0);cell(sensors,flame,1);
         TextView history=text("Verlauf",14,BLUE);history.setGravity(Gravity.CENTER_VERTICAL);sensors.addView(history,-2,dp(48));
         ImageView arrow=symbol(R.drawable.v_arrow,BLUE);sensors.addView(arrow,dp(16),dp(16));
+        power=title("Heizleistung   – W",15,INK,0);
+        power.setOnClickListener(v->show(plots));
         sensors.setOnClickListener(v->show(plots));history.setContentDescription("Messverlauf anzeigen");
         start=action("Temperatur und Zeit",R.drawable.v_tune,true,9,v->settings());
         stop=action("Heizung starten",R.drawable.v_power,false,12,v->{
@@ -315,8 +318,9 @@ public final class Home extends Activity {
     void accessories(){
         header(plots,"Verlauf");inset();
         plotTitle=title("",15,MUTED,19);
-        chart=new Chart();add(chart,16);chart.getLayoutParams().height=dp(376);
-        shortGaps=new Switch(this);shortGaps.setText("Lange Messpausen kürzen");shortGaps.setTextColor(INK);
+        shortGaps=new Switch(this);
+        chart=new SensorChart(this,shortGaps);add(chart,16);chart.getLayoutParams().height=dp(570);
+        shortGaps.setText("Lange Messpausen kürzen");shortGaps.setTextColor(INK);
         shortGaps.setChecked(true);shortGaps.setMinHeight(dp(48));add(shortGaps,10);
         shortGaps.setOnCheckedChangeListener((b,on)->chart.invalidate());
         title("Wo Messwerte fehlen, ist die Linie unterbrochen. Für eine maßstabsgetreue Zeitachse die Verkürzung ausschalten. Der Verlauf bleibt nur für diese Sitzung erhalten.",14,MUTED,9);
@@ -529,7 +533,7 @@ public final class Home extends Activity {
     void enable(View b,boolean on){b.setEnabled(on);b.setAlpha(on?1f:0.42f);}
     void clear(){
         actual.setText("–");target.setText("–");remaining.setText("–");
-        voltage.setText("– V");flame.setText("Flamme –");
+        voltage.setText("– V");flame.setText("Flamme –");power.setText("Heizleistung   – W");
         countdown.setProgress(0);vehicle.showHeat(false);
     }
     void render(Wire.Result r){
@@ -549,8 +553,6 @@ public final class Home extends Activity {
         transport.setText(!ready?"Offline":s.direct()?"T114 BT":s.wireless?"XIAO BT":"USB-C");
         linkSymbol.setImageResource(ready&&!s.direct()&&!s.wireless?R.drawable.v_usb:R.drawable.v_bt);
         linkSymbol.setColorFilter(ready?BLUE:MUTED);
-        int percent=ready?s.loRaPercent:-1;
-        reception.setText(ready&&s.direct()?"BT direkt":percent<0?"LoRa –":"LoRa "+percent+" %");bars.set(percent);
         lastReading.setVisibility(any?View.VISIBLE:View.GONE);
         lastReading.setText(!any?"":(old?"Veralteter Messwert · ":"Letzte Messung um ")+s.history.timestamp()+" Uhr"+Monitoring.elapsedLabel(s.sampleMillis));
         plotTitle.setText(any?"Letzte Messung um "+s.history.timestamp()+" Uhr":"Noch keine Messwerte in dieser Sitzung.");
@@ -579,6 +581,7 @@ public final class Home extends Activity {
         if(any)number(actual,last.temp);
         if(measured){
             voltage.setText(String.format(Locale.GERMANY,"%.2f V",r.mv/1000f));
+            if(r.watts>=0)power.setText("Heizleistung   "+r.watts+" W");
             flame.setText(r.flame<0?"Flamme –":r.flame==1?"Flamme an":"Flamme aus");
         }
         if(editor.getVisibility()==View.VISIBLE){
@@ -589,13 +592,36 @@ public final class Home extends Activity {
         }
         diagnostics();
     }
+    private final Runnable ageContact=new Runnable(){
+        public void run(){
+            if(!isResumedHere)return;
+            contact();brand.postDelayed(this,1000);
+        }
+    };
+    private void contact(){
+        Session s=Session.current;
+        boolean ready=s!=null&&s.ready,direct=s!=null&&s.direct();
+        long now=SystemClock.elapsedRealtime();
+        boolean fresh=ready&&(direct||s.radioContact.recent(now));
+        String text=s==null?"Offline":direct?(ready?"T114 · Bluetooth direkt":"T114 · verbinde …"):
+            !ready?"XIAO · verbinde …":s.radioContact.summary(now);
+        String line="●  "+text+(ready&&s.remote.startsWith("SIM-")?" · SIM":"");
+        if(!line.contentEquals(brand.getText())){
+            android.text.SpannableString caption=new android.text.SpannableString(line);
+            caption.setSpan(new android.text.style.ForegroundColorSpan(fresh?0xff6be0bc:ready?FIRE:MUTED),0,1,33);
+            brand.setText(caption);
+        }
+        if(ready&&!direct&&routeStatus!=null)
+            routeStatus.setText("XIAO per "+(s.wireless?"Bluetooth":"USB")+" · "+text);
+        int percent=fresh&&!direct?s.loRaPercent:-1;
+        bars.setVisibility(direct?View.GONE:View.VISIBLE);
+        reception.setText(direct?"Direkt":percent<0?"LoRa –":"LoRa "+percent+" %");
+        bars.set(percent);
+    }
     void diagnostics(){
         Session s=Session.current;
         boolean linked=s!=null&&s.ready;
-        String infoLine="●  W447 Kompakt · "+(linked?"Verbunden":s==null?"Offline":"Verbinde …")+(linked&&s.remote.startsWith("SIM-")?" · SIM":"");
-        android.text.SpannableString caption=new android.text.SpannableString(infoLine);
-        caption.setSpan(new android.text.style.ForegroundColorSpan(linked?0xff6be0bc:MUTED),0,1,33);
-        brand.setText(caption);
+        contact();
         Local.State info=s==null?null:s.local;
         boolean direct=s!=null&&s.direct();
         boolean can=linked&&!s.busy&&!s.sampling&&!UpdateFlow.running()&&!UpdateFlow.verifying();
@@ -620,7 +646,7 @@ public final class Home extends Activity {
         selection(bleRoute,direct&&!returning,switchable&&!direct&&granted);
         routeStatus.setText(s==null?"Offline · XIAO für LoRa verbinden":returning?"Wechsle zu LoRa …":
             direct?(linked?"Bluetooth direkt · T114 verbunden":"Bluetooth direkt · verbinde …"):
-            linked?"LoRa über XIAO · "+(s.wireless?"Handy per Bluetooth":"Handy per USB"):"LoRa · verbinde mit XIAO …");
+            linked?"XIAO per "+(s.wireless?"Bluetooth":"USB")+" · "+s.radioContact.summary(SystemClock.elapsedRealtime()):"LoRa · verbinde mit XIAO …");
         boolean supportedBT=linked&&(direct||UpdateBundle.revision(s.remote)>=10);
         String grant=granted?"Freigabe · noch ca. "+left+" min":"Keine gültige Freigabe auf diesem Handy";
         if(s!=null&&!s.bluetoothStatus.isEmpty()&&!direct&&(!s.grantConfirmed||granted))grant+="\n"+s.bluetoothStatus;
@@ -647,7 +673,7 @@ public final class Home extends Activity {
         String path=s.wireless?"Bluetooth LE"+(s.rssi==0?"":" · "+s.rssi+" dBm"):"USB-C";
         details.setText("w447-webasto    /    "+path+"\nXIAO    "+(info==null?"–":info.version)+
             "\nAkku    "+(info==null?"–":info.battery)+"\nT114    "+s.remote+
-            "\nLoRa am XIAO    "+s.signal+"\nDie Prozentzahl schätzt die Signalstärke des letzten Funkabschnitts."+(available?"\nKopplungen    "+Integer.bitCount(info.paired)+" von 4":""));
+            "\nLetztes LoRa-Signal am XIAO    "+s.signal+"\nDie Prozentzahl schätzt die Signalstärke des letzten Funkabschnitts."+(available?"\nKopplungen    "+Integer.bitCount(info.paired)+" von 4":""));
         if(!s.ready&&displayed!=null){displayed=null;bluetooth.cancel("");}
         if(displayed!=info&&available&&Session.screen==this){
             displayed=info;bluetooth.result(s,info);
@@ -694,8 +720,8 @@ public final class Home extends Activity {
         if(code==85)route(true);else if(code==43)bluetooth.connect();else bluetooth.start();
     }
     protected void onStart(){super.onStart();Session.screen=this;autoOpen=pending==null;render(null);}
-    protected void onPause(){isResumedHere=false;super.onPause();}
-    protected void onResume(){super.onResume();isResumedHere=true;tryOpening();releases.resumed();if(pending!=null){UsbDevice d=usb.getDeviceList().get(pending);if(d==null)pending=null;else if(usb.hasPermission(d))open();}
+    protected void onPause(){brand.removeCallbacks(ageContact);isResumedHere=false;super.onPause();}
+    protected void onResume(){super.onResume();isResumedHere=true;brand.removeCallbacks(ageContact);ageContact.run();tryOpening();releases.resumed();if(pending!=null){UsbDevice d=usb.getDeviceList().get(pending);if(d==null)pending=null;else if(usb.hasPermission(d))open();}
         else if(Session.current!=null&&Session.current.wireless)useUsb(false);}
     protected void onStop(){if(Session.screen==this)Session.screen=null;super.onStop();}
     @Override public void onWindowFocusChanged(boolean focus){
@@ -716,78 +742,7 @@ public final class Home extends Activity {
             }
         }
     }
-    final class Chart extends View {
-        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-        final java.text.SimpleDateFormat time=new java.text.SimpleDateFormat("HH:mm:ss",Locale.GERMANY);
-        Chart(){
-            super(Home.this);
-            setContentDescription("Verlauf von Temperatur und Spannung. Unterbrechungen zeigen fehlende Messwerte.");
-        }
-        void label(Canvas c,String s,float x,float y,int size,int color,Paint.Align align){
-            p.setShader(null);p.setColor(color);p.setStyle(Paint.Style.FILL);p.setTextAlign(align);
-            p.setTextSize(dp(size));c.drawText(s,x,y,p);
-        }
-        String value(int series,float v){
-            return String.format(Locale.GERMANY,series==0?"%.0f °C":"%.2f V",v);
-        }
-        protected void onDraw(Canvas c){
-            Session s=Session.current;
-            if(s==null||s.history.last()==null||getWidth()<=dp(72))return;
-            History h=s.history;
-            int n=h.points.size();
-            float[] positions=h.axis(shortGaps.isChecked());
-            float x0=dp(16),x1=getWidth()-x0,w=x1-x0;
-            for(int j=0;j<2;j++){
-                float top=j*dp(194),bottom=top+dp(180),y0=top+dp(66),y1=top+dp(139);
-                int color=j==0?0xffffac71:0xff59c7ff;
-                p.setStyle(Paint.Style.FILL);p.setColor(CARD);p.setShader(null);
-                c.drawRoundRect(0,top,getWidth(),bottom,dp(14),dp(14),p);
-                float lo=Float.MAX_VALUE,hi=-Float.MAX_VALUE;
-                for(History.Point d:h.points){lo=Math.min(lo,d.value(j));hi=Math.max(hi,d.value(j));}
-                label(c,j==0?"Temperatur":"Spannung",x0,top+dp(25),16,INK,Paint.Align.LEFT);
-                label(c,value(j,h.last().value(j)),x1,top+dp(25),17,color,Paint.Align.RIGHT);
-                String range=hi==lo?(n==1?"Einzelmessung":"Konstant"):value(j,lo)+"  –  "+value(j,hi);
-                label(c,range,x0,top+dp(45),12,MUTED,Paint.Align.LEFT);
-                p.setStrokeWidth(dp(1));p.setColor(0x24b1c8de);
-                for(int i=0;i<3;i++){float y=y0+(y1-y0)*i/2;c.drawLine(x0,y,x1,y,p);}
-                float amplitude=hi-lo;
-                Path trace=new Path(),shade=new Path();
-                float prevX=0,startX=0,prevY=0,lastY=0;
-                for(int i=0;i<n;i++){
-                    History.Point point=h.points.get(i);
-                    float x=x0+w*positions[i];
-                    float y=amplitude==0?(y0+y1)/2:y1-(point.value(j)-lo)/amplitude*(y1-y0);
-                    if(i==0||!point.join){
-                        if(i!=0){
-                            shade.lineTo(prevX,y1);shade.lineTo(startX,y1);shade.close();
-                            // Leave the plot empty across the break. Mark just the ends.
-                            p.setColor(color);c.drawCircle(prevX,prevY,dp(2),p);
-                            if(x-prevX>=dp(14)){
-                                float mid=(prevX+x)/2;
-                                p.setColor(0xff718093);p.setStrokeWidth(dp(1));
-                                for(int k=-2;k<=2;k+=4)c.drawLine(mid+dp(k-1),y1+dp(3),mid+dp(k+1),y1-dp(3),p);
-                            }
-                        }
-                        startX=x;shade.moveTo(x,y1);shade.lineTo(x,y);trace.moveTo(x,y);
-                        p.setColor(color);c.drawCircle(x,y,dp(2),p);
-                    }else{shade.lineTo(x,y);trace.lineTo(x,y);}
-                    prevX=x;prevY=lastY=y;
-                }
-                shade.lineTo(prevX,y1);shade.lineTo(startX,y1);shade.close();
-                p.setColor(WHITE);
-                p.setShader(new LinearGradient(0,y0,0,y1,(color&0xffffff)|0x2b000000,color&0xffffff,Shader.TileMode.CLAMP));
-                c.drawPath(shade,p);p.setShader(null);
-                p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(2));p.setColor(color);
-                p.setStrokeJoin(Paint.Join.ROUND);p.setStrokeCap(Paint.Cap.ROUND);c.drawPath(trace,p);
-                p.setStyle(Paint.Style.FILL);p.setColor((color&0xffffff)|0x38000000);
-                c.drawCircle(prevX,lastY,dp(7),p);p.setColor(color);c.drawCircle(prevX,lastY,dp(3),p);
-                if(n>1){
-                    label(c,time.format(new Date(h.points.get(0).wall)),x0,top+dp(165),11,MUTED,Paint.Align.LEFT);
-                    label(c,h.timestamp(),x1,top+dp(165),11,MUTED,Paint.Align.RIGHT);
-                }else label(c,h.timestamp(),(x0+x1)/2,top+dp(165),11,MUTED,Paint.Align.CENTER);
-            }
-        }
-    }
+
 }
 
 

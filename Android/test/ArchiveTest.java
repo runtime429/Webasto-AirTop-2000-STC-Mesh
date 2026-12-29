@@ -25,11 +25,11 @@ public final class ArchiveTest {
         check(files!=null&&files.length==1);
         List<String> rows=Files.readAllLines(files[0].toPath());
         check(rows.size()==8&&WBusArchive.csvName(files[0].getName()));
-        for(String row:rows)check(row.split(";",-1).length==26);
+        for(String row:rows)check(row.split(";",-1).length==27);
         check(rows.get(1).contains(";START;")&&rows.get(2).contains(";RX;3;00 FF 01;"));
         check(rows.get(3).contains(";LoRa RX;")&&rows.get(3).contains(";XIAO > T114;Heizen;Anfrage;;0;-100;2.0;24;40;"));
         check(rows.get(4).contains(";TX;3;00 FF 01;")&&rows.get(5).contains(";LoRa TX;"));
-        check(rows.get(6).contains(";W-Bus 0x89;")&&rows.get(6).endsWith(";INIT;7;2A;2B"));
+        check(rows.get(6).contains(";W-Bus 0x89;")&&rows.get(6).endsWith(";INIT;7;2A;2B;"));
         check(rows.get(7).contains(";STOP;"));
     }
     static void feed(WBusArchive a,byte[] req,DataInputStream src,int n)throws Exception{

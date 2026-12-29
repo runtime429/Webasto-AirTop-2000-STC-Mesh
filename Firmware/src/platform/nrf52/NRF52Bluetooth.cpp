@@ -64,6 +64,25 @@ class BluetoothPhoneAPI : public PhoneAPI
 
 static BluetoothPhoneAPI *bluetoothPhoneAPI;
 
+#ifdef HELTEC_T114
+// Bluefruit callbacks run outside the bus loop. Copy only event/status
+// codes into a bounded FreeRTOS queue. Flash writes stay in poll().
+static QueueHandle_t btTrace=nullptr;
+static volatile bool traceEnabled=false;
+void traceBluetooth(bool enabled){
+    if(!btTrace||enabled==traceEnabled)return;
+    traceEnabled=false;xQueueReset(btTrace);traceEnabled=enabled;
+}
+static void postBtEvent(uint8_t event,uint8_t status=0){
+    uint16_t item=uint16_t(event)|(uint16_t(status)<<8);
+    if(traceEnabled&&btTrace)xQueueSend(btTrace,&item,0);
+}
+bool nextBluetoothEvent(uint8_t &event,uint8_t &status){
+    uint16_t item;
+    if(!traceEnabled||!btTrace||xQueueReceive(btTrace,&item,0)!=pdTRUE)return false;
+    event=uint8_t(item);status=uint8_t(item>>8);return true;
+}
+#endif
 void onConnect(uint16_t conn_handle)
 {
 #ifdef SEEED_XIAO_NRF52840_KIT
@@ -316,6 +335,13 @@ void NRF52Bluetooth::setup()
 #ifdef HELTEC_T114
     Bluefruit.Security.setIOCaps(true,false,false);
     Bluefruit.Security.setPairPasskeyCallback(NRF52Bluetooth::onPairingPasskey);
+    btTrace=xQueueCreate(16,sizeof(uint16_t));
+    Bluefruit.Periph.setConnectCallback([](uint16_t){postBtEvent(1);});
+    Bluefruit.Periph.setDisconnectCallback([](uint16_t h,uint8_t reason){
+        debugDisconnect(h);postBtEvent(2,reason);
+    });
+    Bluefruit.Security.setPairCompleteCallback([](uint16_t,uint8_t status){postBtEvent(3,status);});
+    Bluefruit.Security.setSecuredCallback([](uint16_t h){postBtEvent(4,w447ota::authenticated(h)?1:0);});
     Bluefruit.setName("W447-T114");
     otaSetup();
     Bluefruit.Advertising.restartOnDisconnect(false);
@@ -436,6 +462,7 @@ void NRF52Bluetooth::onConnectionSecured(uint16_t conn_handle)
 bool NRF52Bluetooth::onPairingPasskey(uint16_t conn_handle, uint8_t const passkey[6], bool match_request)
 {
 #ifdef HELTEC_T114
+    postBtEvent(5,!match_request&&otaAlive()?1:0);
     return !match_request && otaAlive();
 #elif defined(SEEED_XIAO_NRF52840_KIT)
     return !match_request && w447::gate.live(millis(),w447::usb());

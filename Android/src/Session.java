@@ -54,6 +54,7 @@ public final class Session extends Service {
     }
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final Alerts alerts=new Alerts();
+    final RadioContact radioContact=new RadioContact();
     private final Local.Commands manual=new Local.Commands();
     private final ReceiverAccess.Renewal renewal=new ReceiverAccess.Renewal();
     volatile String bluetoothStatus="";
@@ -121,9 +122,9 @@ public final class Session extends Service {
         if(heating && result!=null && result.readError!=0)expanded+="\n"+s;
         if(heating && !old && Monitoring.measured(result)){
             expanded+=String.format(Locale.GERMANY,"\n%.2f V · Flamme %s",result.mv/1000f,
-                result.flame<0?"unbekannt":result.flame==1?"an":"aus");
+                result.flame<0?"unbekannt":result.flame==1?"an":"aus")+(result.watts>=0?" · "+result.watts+" W":"");
         }
-        if(!event&&loRaPercent>=0)expanded+="\n"+Monitoring.reception(loRaPercent);
+        if(!event&&!direct()&&ready&&loRaPercent>=0&&radioContact.recent(elapsed))expanded+="\n"+Monitoring.reception(loRaPercent);
         if(!event&&history.last()!=null)expanded+="\nLetzte Messung · "+history.timestamp();
         PendingIntent tap=PendingIntent.getActivity(this,0,new Intent(this,Home.class),PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b=new Notification.Builder(this,event?"events":"usb")
@@ -205,7 +206,7 @@ public final class Session extends Service {
     private synchronized void resetJobs(){
         recorderState=-1;
         grantConfirmed=false;bluetoothStatus="";renewal.reset();generation++;busy=active=sampling=retryQueued=false;sampleMillis=-1;manual.reset();admin.set(null);
-        local=null;rssi=0;loRaPercent=-1;remote=signal="–";next=0;
+        local=null;rssi=0;radioContact.reset();loRaPercent=-1;remote=signal="–";next=0;
     }
     void end(String message){
         updateLost();
@@ -566,6 +567,7 @@ public final class Session extends Service {
                     }
                     if(job!=null&&n>=job.deadline){
                         monitor.radioTimeout(job.command);
+                        radioContact.timeout();loRaPercent=-1;signal="–";refreshView();
                         if(job.read()||job.recorder())recorderState=-1;
                         if(job.recorder()){
                             job=null;busy=false;next=0;
@@ -622,7 +624,15 @@ public final class Session extends Service {
                     }
                     if(job==null||payload==null)continue;
                     long arrived=now();
-                    Result r=job.receive(payload,arrived);if(r==null)continue;
+                    int before=job.phase;
+                    Result r=job.receive(payload,arrived);
+                    // A matching challenge also proves that the receiver answered.
+                    if(r==null&&!(before==1&&job.phase==2))continue;
+                    Fields packet=new Fields(f.bytes[2]);
+                    loRaPercent=Monitoring.strength(packet.n[12]);
+                    signal=loRaPercent<0?"–":String.format(Locale.GERMANY,"%d dBm · SNR %.1f dB",packet.n[12],Float.intBitsToFloat(packet.n[8]));
+                    radioContact.answered(arrived);refreshView();
+                    if(r==null)continue;
                     if(r.recorderState>=0)recorderState=r.recorderState;
                     if(job.recorder()){
                         // A recorder ACK never changes heater status, profile or alarm state.
@@ -661,9 +671,6 @@ public final class Session extends Service {
                     if(job.command==SAMPLE&&Monitoring.measured(r))sampleMillis=arrived-sentAt;
                     if(r.firmware!=null)remote=r.firmware;
                     else if(job.read()&&remote.equals("–"))legacyInfo=true;
-                    Fields packet=new Fields(f.bytes[2]);
-                    loRaPercent=Monitoring.strength(packet.n[12]);
-                    signal=loRaPercent<0?"–":String.format(Locale.GERMANY,"%d dBm · SNR %.1f dB",packet.n[12],Float.intBitsToFloat(packet.n[8]));
                     int cmd=job.command;job=null;
                     boolean was=active;
                     active=r.active()||(r.code==3&&was);

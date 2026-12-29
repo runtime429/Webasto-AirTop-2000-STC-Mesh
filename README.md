@@ -1,12 +1,16 @@
 # Webasto-AirTop-2000-STC-Mesh
 
+## Android 0.25 und R16 · Kontakt zum T114
+
+Die Startseite zeigt das Alter der letzten bestätigten LoRa-Antwort. Die Verbindung des Handys zum XIAO steht separat darunter. R16 liefert Heizleistung für die dritte Kurve, erweitert die Diagnose nach einer kurzen Aufweckantwort und erfasst bei aktivem Mitschnitt auch Bluetooth-Ereignisse und direkte Befehle. [Anzeige, CSV, Messverfahren und Installation](R16.md)
+
 ## Android 0.24 · Bluetooth am T114 und Verbindung der App
 
 **Aktivieren · 6 h** öffnet die Freigabe am T114. Die App bleibt dabei auf LoRa. Unter **Verbindung der App** kannst du anschließend zwischen **Bluetooth direkt** und **LoRa über XIAO** wechseln, ohne die Freigabe zu beenden. **T114 neu koppeln** hilft bei Problemen mit einer alten Smartphone-Kopplung. [Schritt für Schritt mit Android 0.24](Android/RELEASE.md#t114-mit-dem-smartphone-verbinden)
 
 ## Android 0.23 · APK herunterladen und später installieren
 
-Die App lädt das Update auch während des Verbindungsaufbaus, einer Aufnahme oder des Heizbetriebs. Falls die Installation warten muss, zeigt sie den Grund an. Unter **Firmware & Updates → Geprüfte APK installieren** lässt sich die Installation nachholen. Wenn eine ältere App den Download bereits vor dem Start sperrt, die [APK direkt herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.24/AirTop-Mesh-0.24.apk) und nach dem laufenden Vorgang über die bestehende App installieren. Die Firmware bleibt auf R15.
+Die App lädt das Update auch während des Verbindungsaufbaus, einer Aufnahme oder des Heizbetriebs. Falls die Installation warten muss, zeigt sie den Grund an. Unter **Firmware & Updates → Geprüfte APK installieren** lässt sich die Installation nachholen. Wenn eine ältere App den Download bereits vor dem Start sperrt, die [APK direkt herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.25/AirTop-Mesh-0.25.apk) und nach dem laufenden Vorgang über die bestehende App installieren.
 
 ## Kurze Aufweckantwort und Bluetooth-Update · R15 und Android 0.22
 
@@ -24,7 +28,7 @@ Die Bluetooth-Freigabe endet nach sechs Stunden. Der Mitschnitt läuft weiter, b
 
 **Praxistest steht aus.** Die echte Bluetooth-Verbindung, USB- und Bluetooth-Updates sowie der Mitschnitt am Fahrzeug sind noch zu prüfen.
 
-[Android-App 0.24](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.24/AirTop-Mesh-0.24.apk) · [Signiertes Firmwarepaket R15](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.24/w447.ota) · [Updateablauf und Kompatibilität](Android/RELEASE.md)
+[Android-App 0.25](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.25/AirTop-Mesh-0.25.apk) · [Signiertes Firmwarepaket R16](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.25/w447.ota) · [Updateablauf und Kompatibilität](Android/RELEASE.md)
 
 Ab Version 0.17 prüft die App beim Start auf neuere stabile Releases und öffnet nach dem Download die Android-Installation. Die APK enthält keine Board-Firmware. Für die direkte T114-Verbindung und Diagnose ist mindestens R10 erforderlich. Der Ringspeicher ist ab T114 R12 verfügbar. Die dauerhafte Aufnahme erfordert App 0.21 und mindestens T114 R13.
 
@@ -49,15 +53,15 @@ Fernbedienung und Telemetrie für die **Webasto Air Top 2000 STC** über Meshtas
 - Ein Tastendruck von zwei Sekunden fordert 40 Minuten bei 24 °C an. Ein erneuter langer Druck setzt die Restzeit auf 40 Minuten zurück. Die Empfangsbestätigung allein belegt keine Flamme.
 - Die Android-App unterstützt Start mit Bestätigung, Stopp, Solltemperatur, 5 bis 120 Minuten Laufzeit und Live-Messwerte. Die verfügbaren Messwerte hängen vom Heizgerät und seinem Betriebszustand ab.
 - Der T114 überwacht vor dem Fernstart den W-Bus. 17 Sekunden Ruhe sind die gewählte Reserve im Projekt. Sie schließen einen extern gestarteten Heizzyklus oder Nachlauf nicht sicher aus.
-- Die App kann beide Boards einzeln per USB oder Bluetooth aktualisieren. [Anleitung für Firmwareupdates](R10.md) · Für R15 die Dateien aus dem aktuellen Release verwenden.
+- Die App kann beide Boards einzeln per USB oder Bluetooth aktualisieren. [Anleitung für Firmwareupdates](R10.md) · Für R16 die Dateien aus dem aktuellen Release verwenden.
 
-**[Offizielles Release R15 · Android 0.24](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r15-android-v0.24) · Praxistest steht aus**
+**[Offizielles Release R16 · Android 0.25](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r16-android-v0.25) · Praxistest steht aus**
 
 Mit [T114-Bluetooth und Diagnose](R10.md) kann das Handy nach der Freigabe über den XIAO sechs Stunden direkt mit dem T114 kommunizieren. Die App bietet unter **Firmware & Updates** eine eigene Suche nach neueren stabilen APKs an. Die lokalen Builds und Emulatortests sind bestanden. Die Prüfung mit den echten Geräten und der Heizung steht aus.
 
-## Von R8 auf R15
+## Von R8 auf R16
 
-R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R15 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die neuen Funktionen Android 0.24 und beide R15-Firmwares gemeinsam am Prüfstand einrichten.
+R8 enthält die Zuordnung im Programmcode. **Beide Boards benötigen einmal R16 per USB und die folgende Zuordnung.** Die vorhandenen Meshtastic-Identitäten erhalten und keinen Factory Reset durchführen. Bis zur Einrichtung der beiden Geräte bleibt die Heizungssteuerung gesperrt. Für die neuen Funktionen Android 0.25 und beide R16-Firmwares gemeinsam am Prüfstand einrichten.
 
 ## Einrichten über USB
 
@@ -99,7 +103,7 @@ Unter **Firmware & Updates** das signierte Paket `w447.ota` von GitHub abrufen o
 
 ## Tests und Simulator
 
-- `./Tests/Pruefen.ps1 -Build ./build/test` prüft das Java-Protokoll. Mit `-Packages <Ordner>` werden zusätzlich lokale R15-Pakete und die Signatur geprüft.
+- `./Tests/Pruefen.ps1 -Build ./build/test` prüft das Java-Protokoll. Mit `-Packages <Ordner>` werden zusätzlich lokale R16-Pakete und die Signatur geprüft.
 - `python Tests/test_controller.py` prüft den Controller auf einem emulierten Cortex-M4. `python Tests/test_pair.py` prüft die Zuordnung für beide Boards mit einer simulierten Dateischnittstelle. `python Tests/test_direct.py` prüft die Bluetooth-Freigabe mit simulierter Uhr. Erfordert `arm-none-eabi-g++`, `pyelftools` und `unicorn`.
 - [Simulator](Simulator/) enthält das ältere Windows-Heizungsmodell in C#. Der Modelltest läuft mit `--selftest`. Für serielle Simulation wäre die passende separate USB-Simulator-Firmware erforderlich. Die beiliegende T114-Firmware ist die Fahrzeugvariante.
 

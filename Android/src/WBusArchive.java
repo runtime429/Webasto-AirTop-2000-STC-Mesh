@@ -113,20 +113,13 @@ final class WBusArchive {
         }
     }
     private long lastRow;
-    private static String name(String[] list,int n){return n<list.length?list[n]:"Code "+n;}
-    private static String radio(ByteBuffer b,boolean rx){
-        String[] commands={"–","Heizen","Stopp","Status","Messwerte","Anpassen","Info","Startmeldung","Update","BT ein","BT aus","Betriebsstunden","Fehlerspeicher","Aufnahme ein","Aufnahme aus"};
-        String[] phases={"–","Anfrage","Rückfrage","Bestätigung","Ergebnis"};
-        String[] outcomes={"Ausstehend","Angenommen","Gestoppt","Beschäftigt","Fehler","Inaktiv","Aktiv","Unklar","Nachlauf"};
-        int cmd=b.get(34)&255,phase=b.get(35)&255;
-        boolean measurement=b.get(40)!=0&&b.getShort(55)!=0;
-        return String.join(";",rx?"XIAO > T114":"T114 > XIAO",name(commands,cmd),name(phases,phase),
-            phase==4?name(outcomes,b.get(36)&255):"",Long.toString(u32(b,45)),
-            rx?Short.toString(b.getShort(49)):"",rx?Float.toString(b.getShort(51)/4f):"",
-            cmd==1||cmd==5?Integer.toString(b.get(37)&255):"",cmd==1||cmd==5?Integer.toString(b.get(38)&255):"",
-            phase==4?Long.toString(u32(b,41)):"",measurement?Integer.toString((b.get(53)&255)-50):"",
-            measurement?Integer.toString(b.getShort(55)&65535):"",measurement?Integer.toString(b.get(54)&255):"",
-            b.get(40)!=0&&!measurement?Integer.toString(b.get(54)&255):"");
+    private boolean powerColumn;
+    private static boolean supportsPower(File target)throws IOException{
+        if(target.length()==0)return true;
+        try(BufferedReader r=new BufferedReader(new InputStreamReader(new FileInputStream(target),StandardCharsets.UTF_8))){
+            String first=r.readLine();
+            return first!=null&&first.endsWith(";Heizleistung_W");
+        }
     }
     private void save(ByteBuffer b,int kind,byte[] packet)throws IOException{
         int id=b.getInt(13);
@@ -143,8 +136,9 @@ final class WBusArchive {
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
             File target=new File(dir,name);
             lastRow=tail(target);
+            powerColumn=supportsPower(target);
             file=new BufferedWriter(new OutputStreamWriter(new FileOutputStream(target,true),StandardCharsets.UTF_8));
-            if(target.length()==0)file.write("Zeit;Seit_Start_ms;T114_ms;Sequenz;Typ;Bytes;Hex;Fehlende_Bloecke;Richtung;Befehl;Phase;Ergebnis;Vorgang;RSSI_dBm;SNR_dB;Soll_C;Dauer_min;Rest_s;Ist_C;Spannung_mV;Flamme;Messfehler;Busphase;Byte_ab_1;Erwartet_Hex;Empfangen_Hex\n");
+            if(target.length()==0)file.write("Zeit;Seit_Start_ms;T114_ms;Sequenz;Typ;Bytes;Hex;Fehlende_Bloecke;Richtung;Befehl;Phase;Ergebnis;Vorgang;RSSI_dBm;SNR_dB;Soll_C;Dauer_min;Rest_s;Ist_C;Spannung_mV;Flamme;Messfehler;Busphase;Byte_ab_1;Erwartet_Hex;Empfangen_Hex;Heizleistung_W\n");
             current=name;view.filename=name;
         }
         if(lastRow>=cursor)return;
@@ -155,7 +149,7 @@ final class WBusArchive {
         if(mismatch){
             if(packet.length!=37)throw new IOException();
             String[] stages={"–","Busruhe","WAKE-Echo","INIT","PROBE","ACK"};
-            detail=String.format(Locale.ROOT,";%s;%d;%02X;%02X",name(stages,packet[33]&255),
+            detail=String.format(Locale.ROOT,";%s;%d;%02X;%02X",ArchiveEntry.name(stages,packet[33]&255),
                 (packet[34]&255)+1,packet[35]&255,packet[36]&255);
         }
         if(mesh&&packet.length!=57)throw new IOException();
@@ -164,10 +158,11 @@ final class WBusArchive {
             if(i>33)hex.append(' ');
             hex.append(HEX.charAt(v>>4)).append(HEX.charAt(v&15));
         }
-        String type=mismatch?"W-Bus 0x89":kind==1?"START":kind==2?"STOP":kind==3?"RX":kind==4?"TX":kind==5?"LoRa RX":"LoRa TX";
+        String type=mismatch?"W-Bus 0x89":kind==1?"START":kind==2?"STOP":kind==3?"RX":kind==4?"TX":ArchiveEntry.type(b,kind==5);
         file.write((relative?"":TIME.format(Instant.ofEpochMilli(wall+delta).atZone(zone)))+";"+delta+";"+stamp+";"+
             cursor+";"+type+";"+(mesh||mismatch?"":Integer.toString(packet.length-33))+";"+hex+";"+gap+";"+
-            (mesh?radio(b,kind==5):";;;;;;;;;;;;;")+detail+"\n");
+            (mesh?ArchiveEntry.fields(b,kind==5):";;;;;;;;;;;;;")+detail+
+            (powerColumn?";"+(mesh?ArchiveEntry.power(b,kind==5):""):"")+"\n");
         gap=0;lastRow=cursor;if(!mesh&&!mismatch)bytes+=packet.length-33;
         if(kind==2)closeFile();
     }

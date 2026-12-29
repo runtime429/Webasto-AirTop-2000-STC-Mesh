@@ -92,6 +92,7 @@ final class Wire {
             if(read()){
                 rng.nextBytes(token);
                 token[0]='R';token[1]='5';token[2]=(byte)(withVersion?1:0);
+                if(cmd==SAMPLE){token[6]='P';token[7]='1';token[8]='6';}
                 if(cmd==SAMPLE||diagnostic())deadline=now+40000;
             }
         }
@@ -121,7 +122,8 @@ final class Wire {
             phase=3;deadline=now+(command==SAMPLE?40000:read()?21000:49000);return true;
         }
         Result receive(byte[] p,long now){
-            if(p==null||now>=deadline||p.length<28||p.length>91||(!diagnostic()&&p.length!=28&&p.length!=32&&p.length!=56&&p.length!=40&&p.length!=33&&p.length!=57))return null;
+            // Exact length is checked below for each phase and command.
+            if(p==null||now>=deadline||p.length<28||p.length>91)return null;
             ByteBuffer b=ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
             if(b.get()!=87||b.get()!=2)return null;
             int incoming=b.get()&255;
@@ -160,25 +162,32 @@ final class Wire {
             }
             boolean version=command==INFO||(direct&&withVersion);
             int size=version?56:read()?32:28;
-            boolean extended=direct&&statusRequested&&p.length==size+1;
-            if((!direct&&phase!=3)||!Arrays.equals(tok,token)||code==0||(!extended&&p.length!=size))return null;
+            boolean power=direct&&command==SAMPLE&&token[6]=='P'&&token[7]=='1'&&token[8]=='6'
+                &&p.length==size+(statusRequested?3:2);
+            boolean extended=direct&&statusRequested&&p.length==size+(power?3:1);
+            if((!direct&&phase!=3)||!Arrays.equals(tok,token)||code==0||(!extended&&!power&&p.length!=size))return null;
             if(extended&&(p[size]&255)>3)return null;
             if(recorder()&&(remaining!=0||(code!=3&&code!=4&&code!=(command==RECORD_ON?1:2))))return null;
             if(direct&&(code==1||code==2||code==4||(code!=6&&remaining!=0)))return null;
             Result r=new Result(code,t,m,reason,remaining);
             if(extended)r.recorderState=p[size]&255;
-            if(version)r.firmware=Local.version(extended?Arrays.copyOf(p,size):p,32);
+            if(version)r.firmware=Local.version(extended||power?Arrays.copyOf(p,size):p,32);
             if(command==SAMPLE && (code==6 || (code==5&&remaining==0))){
                 int raw=b.get()&255,fl=b.get()&255,mv=b.getShort()&65535;
                 if(raw>=10&&raw<=135&&mv>=6000&&mv<=18000){r.temp=raw-50;r.mv=mv;r.flame=fl<=1?fl:-1;}
                 else if(raw==255 && mv==0 && fl>=0x81 && fl<=0x8e)r.readError=fl;
+            }
+            if(power){
+                if(r.mv==0)return null;
+                int watts=b.getShort(p.length-2)&65535;
+                if(watts!=65535)r.watts=watts;
             }
             phase=4;return r;
         }
     }
     static class Result {
         final int code,target,duration,reason,left;
-        int temp,mv,flame=-1,readError,recorderState=-1;
+        int temp,mv,watts=-1,flame=-1,readError,recorderState=-1;
         String firmware,pin,address;byte[] proof,diagnostic;
         Result(int c,int t,int d,int r,int l){code=c;target=t;duration=d;reason=r;left=l;}
         boolean active(){return code==6||code==1;}

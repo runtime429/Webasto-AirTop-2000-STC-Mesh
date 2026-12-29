@@ -30,6 +30,8 @@ cases+=['short, verified sample, heat and keep','short measurement only','missin
         'no probe echo','invalid sensor voltage','existing flame','unknown flame','split read-only short',
         'traffic after probe','short path timer wrap','20 minutes, no heat ACK','prefix noise',
         'wrong query index','sensor checksum','wired stop after probe','read-only short without sensor']
+cases+=['short wake hours','short wake errors','short wake diagnostic collision','short wake diagnostic timeout',
+        'power opt-in and captured 2000 W','read queue limits and timer rollover','keep priority over sample','sanitized BLE archive']
 fail=0
 with elf.open('rb') as exe:
     e=ELFFile(exe)

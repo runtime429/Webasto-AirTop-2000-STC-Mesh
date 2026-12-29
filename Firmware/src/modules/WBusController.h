@@ -93,14 +93,14 @@ template<class IO> struct IdleProbe {
     Parser parser{};
     bool done=false, limited=false, verifiedWake=false;
     uint32_t began=0,last=0,ended=0,wakeSent=0;
-    bool shortAllowed=false;
+    bool shortAllowed=false,shortSeen=false;
     explicit IdleProbe(IO &port):io(port){}
     bool busy() const { return stage!=Off; }
     bool coolingDown() const { return limited && !due(ended,20000); }
     bool begin(uint32_t now,bool powered=false,uint32_t observed=0,uint8_t type=Sample){
         if(busy()||done||coolingDown())return false;
         if(type!=Sample&&type!=Hours&&type!=Errors)return false;
-        shortAllowed=false;verifiedWake=false;deviation[0]=0;
+        shortAllowed=false;shortSeen=false;verifiedWake=false;deviation[0]=0;
         kind=type;value=Reading{};sample=OneShot{};parser.count=0;
         began=now-(powered&&observed<=busSilenceMs?observed:0);last=now;
         stage=Silence;if(!powered)io.power(true);return true;
@@ -146,7 +146,8 @@ template<class IO> struct IdleProbe {
                 if(sample.parse(p,n,value)){
                     // A read never starts the heater. An active/unknown flame cannot
                     // qualify a SAMPLE for the one-shot R14 shortcut.
-                    verifiedWake=kind!=Sample||value.flame==0;
+                    // A diagnostic reply after a short wake does not attest flame state.
+                    verifiedWake=kind==Sample?value.flame==0:!shortSeen;
                     finish(now,!verifiedWake);
                 }
                 else if(n!=5)fail(now,ReadError::BadSensor);
@@ -156,13 +157,13 @@ template<class IO> struct IdleProbe {
         }
         // The W447 can repeat INIT before MultiControl sends PROBE. The original deadline stays fixed.
         using namespace WakeFrames;
-        if(stage==Init && shortAllowed && kind==Sample &&
+        if(stage==Init && shortAllowed &&
            (parser.count?parser.bytes[0]:b)==SHORT_REPLY[0]){
             if(uint32_t(now-wakeSent)>=shortWindowMs || b!=SHORT_REPLY[parser.count]){
                 fail(now,ReadError::Sequence);return;
             }
             parser.bytes[parser.count++]=b;
-            if(parser.count==sizeof SHORT_REPLY){parser.count=0;stage=Settle;}
+            if(parser.count==sizeof SHORT_REPLY){shortSeen=true;parser.count=0;stage=Settle;}
             return;
         }
         const bool repeat=stage==Probe && (parser.count?parser.bytes[0]:b)==INIT[0];

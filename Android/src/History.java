@@ -9,12 +9,12 @@ final class History {
     static final long GREY_AFTER=60000L, MAX_SPAN=95000L;
     static final class Point {
         final long elapsed,wall;
-        final int temp,mv;
+        final int temp,mv,watts;
         final boolean join;
         Point(long elapsed,long wall,Wire.Result r,boolean join){
-            this.elapsed=elapsed;this.wall=wall;temp=r.temp;mv=r.mv;this.join=join;
+            this.elapsed=elapsed;this.wall=wall;temp=r.temp;mv=r.mv;watts=r.watts;this.join=join;
         }
-        float value(int series){return series==0?temp:mv/1000f;}
+        float value(int series){return series==0?temp:series==1?mv/1000f:watts<0?Float.NaN:watts;}
     }
     final ArrayList<Point> points=new ArrayList<>();
     private boolean broken=true;
@@ -46,7 +46,7 @@ final class History {
         if(latest==null||last()==null||old(elapsed))return null;
         return latest;
     }
-    // Both plots share x positions. Never generate readings across missing spans.
+    // All plots share x positions. Never generate readings across missing spans.
     float[] axis(boolean shorten){
         int n=points.size();float[] x=new float[n];
         if(n==1){x[0]=.5f;return x;}

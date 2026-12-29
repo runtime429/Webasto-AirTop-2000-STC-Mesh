@@ -1,6 +1,6 @@
-# Android-App 0.24
+# Android-App 0.25
 
-Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r15-android-v0.24/AirTop-Mesh-0.24.apk) einmal über die bisherige, mit demselben Zertifikat signierte Version installieren. Ab Version 0.17 sucht die App beim Start nach Updates.
+Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.25/AirTop-Mesh-0.25.apk) einmal über die bisherige, mit demselben Zertifikat signierte Version installieren. Ab Version 0.17 sucht die App beim Start nach Updates.
 
 - Die App prüft die letzten 30 [GitHub-Releases](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases). Entwürfe und Vorabversionen werden übersprungen. Die Abfrage geht an GitHub und enthält keine Heizungsdaten oder Gerätekennungen.
 - Ab 0.23 lädt die App neuere APKs unabhängig vom Verbindungsaufbau und Heizbetrieb herunter. Die Installation trennt die Verbindung. Bei laufendem Geräteupdate, USB-Einrichtung, Heizbetrieb, direkter Aufnahme, ausstehendem Befehl oder Verbindungsaufbau zeigt die App an, worauf sie wartet. Nach dem Ende des Vorgangs unter **Firmware & Updates → Geprüfte APK installieren** fortfahren.
@@ -9,9 +9,13 @@ Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/
 - Die App prüft die von GitHub gemeldete SHA-256-Prüfsumme, Paketkennung, Versionsname, höheren Versionscode und die Übereinstimmung der Signatur. Android kann die Freigabe für diese Installationsquelle und eine Bestätigung verlangen. Nach der Installation die App neu öffnen.
 - Unter **Firmware & Updates → Android-App → Update suchen** bleibt die manuelle Abfrage verfügbar. Offline funktioniert die Steuerung unabhängig von GitHub.
 
+## Neu in Android 0.25
+
+[Letzte LoRa-Antwort, Heizleistung in Watt, Bluetooth-Mitschnitt und Diagnose](../R16.md). Zuerst die App installieren. Die Anzeige des Funkkontakts funktioniert auch mit R15. Für Leistung, neue Debug-Einträge und Diagnose nach Kurzantwort ist R16 auf dem T114 erforderlich.
+
 ## T114 mit dem Smartphone verbinden
 
-Im Menü **Fahrzeug und Verbindung** gibt es zwei getrennte Bereiche. Android 0.24 funktioniert mit der bisherigen Firmware R15.
+Im Menü **Fahrzeug und Verbindung** gibt es zwei getrennte Bereiche. Android 0.25 funktioniert auch mit der bisherigen Firmware R15.
 
 | Bereich | Auswahl | Wirkung |
 | --- | --- | --- |
@@ -20,7 +24,7 @@ Im Menü **Fahrzeug und Verbindung** gibt es zwei getrennte Bereiche. Android 0.
 | Verbindung der App | LoRa über XIAO | Die App wechselt zum Sender. Dafür den XIAO einschalten. Das Bluetooth-Fenster am T114 läuft weiter. |
 | Bluetooth am T114 | Deaktivieren | Schließt die Freigabe für alle Handys. Aus der Direktverbindung versucht die App zum XIAO zurückzukehren. |
 
-Die Restzeit basiert auf der letzten Bestätigung für dieses Handy. Nach einem Neustart des T114 oder dem Schließen über ein anderes Handy kann der angezeigte Stand veraltet sein. Dann über den XIAO deaktivieren und erneut aktivieren. Eine fehlende Bestätigung lässt den Zustand offen. Der zuletzt gewählte Direktweg wird nur bei gültiger Freigabe wieder aufgenommen. Läuft das Fenster ab, versucht die App zum XIAO zurückzukehren. Ein Wechsel des Verbindungswegs beendet keinen Heizzyklus. Die dauerhafte Aufnahme auf R15 bleibt aktiv, bis du sie ausdrücklich ausschaltest.
+Die Restzeit basiert auf der letzten Bestätigung für dieses Handy. Nach einem Neustart des T114 oder dem Schließen über ein anderes Handy kann der angezeigte Stand veraltet sein. Dann über den XIAO deaktivieren und erneut aktivieren. Eine fehlende Bestätigung lässt den Zustand offen. Der zuletzt gewählte Direktweg wird nur bei gültiger Freigabe wieder aufgenommen. Läuft das Fenster ab, versucht die App zum XIAO zurückzukehren. Ein Wechsel des Verbindungswegs beendet keinen Heizzyklus. Die dauerhafte Aufnahme ab R15 bleibt aktiv, bis du sie ausdrücklich ausschaltest.
 
 ### T114 neu koppeln
 
@@ -43,8 +47,8 @@ Der Download aktualisiert ausschließlich die App. Für den regulären Betrieb i
 
 Neue fertige App- und Firmwareversionen werden nach den Softwaretests als offizielle, öffentliche GitHub-Releases veröffentlicht. Dazu gehören der zugehörige Quellstand und Tag, die APK bei App-Updates, das signierte Paket und beide UF2-Dateien bei Firmwareupdates sowie SHA256SUMS.txt. Noch ausstehende Praxistests im Release deutlich nennen. Vor dem Hochladen auf private Schlüssel und persönliche Gerätekennungen prüfen. Anschließend die öffentlichen Downloads, Prüfsummen und die Updateerkennung der App prüfen.
 
-Eine stabile APK unter dem Namen `AirTop-Mesh-0.24.apk` oder beispielsweise `AirTop-Mesh-0.24.1.apk` als Release-Datei hochladen. Der numerische Versionsname muss zum Dateinamen passen. Versionscode erhöhen, die Paketkennung `de.vito.fernwaerme` beibehalten und mit demselben privaten App-Schlüssel signieren. Ein lokaler Neubau mit neu erzeugtem Testschlüssel ist eine andere Signatur. Private Schlüssel gehören weder ins Repository noch in Release-Dateien.
+Eine stabile APK unter dem Namen `AirTop-Mesh-0.25.apk` oder beispielsweise `AirTop-Mesh-0.25.1.apk` als Release-Datei hochladen. Der numerische Versionsname muss zum Dateinamen passen. Versionscode erhöhen, die Paketkennung `de.vito.fernwaerme` beibehalten und mit demselben privaten App-Schlüssel signieren. Ein lokaler Neubau mit neu erzeugtem Testschlüssel ist eine andere Signatur. Private Schlüssel gehören weder ins Repository noch in Release-Dateien.
 
 Der Standardschalter für ein zusätzliches lokales Firmwarepaket ist deaktiviert. Für einen privaten Prüfstandsbau kann `Android/build.ps1` mit `-IncludeFirmware` aufgerufen werden. Niemals eine APK mit ungetesteter Fahrzeugfirmware veröffentlichen.
 
-Für ein gemeinsames Release den Tag beispielsweise `r15-android-v0.24` nennen und das mit Revision 15 signierte Paket als `w447.ota` anhängen. Die App prüft die größte Firmware-Revision der letzten 30 stabilen Einträge getrennt von der APK-Version. Tags für reine Firmwareupdates können beispielsweise `r13` heißen.
+Für ein gemeinsames Release den Tag beispielsweise `r16-android-v0.25` nennen und das mit Revision 16 signierte Paket als `w447.ota` anhängen. Die App prüft die größte Firmware-Revision der letzten 30 stabilen Einträge getrennt von der APK-Version. Tags für reine Firmwareupdates können beispielsweise `r13` heißen.

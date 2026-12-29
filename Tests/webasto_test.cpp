@@ -1,4 +1,4 @@
-#include "WBusController.h"
+#include "WebastoTelemetry.h"
 #include "W447Gate.h"
 using namespace webasto;
 struct Pins {
@@ -613,6 +613,72 @@ extern "C" int tests(unsigned id){
         if(id==133){r.tick(1600);CHECK(!c.active()&&b.writes==3&&c.state==Stopping);break;}
         r.heatAck();CHECK(c.active()&&b.resultCode==Accepted);
         r.tick(15000);CHECK(b.writes==4&&b.tx[2]==0x44);break;
+    }
+    case 139:case 140:case 141:case 142:{
+        bool hours=id==139||id==141;
+        CHECK(c.readIdle(now,hours?Hours:Errors));
+        r.tick(17000);r.tick(15);r.echo();r.rx({0x42,4,0x7f});
+        r.tick(45);r.rx({0x50,0x11,0x78});
+        if(id==141)r.rx({0x34});
+        r.tick(499);CHECK(b.writes==1);r.tick(1);
+        if(id==141){CHECK(c.idle.done&&!c.powered()&&b.writes==1);break;}
+        CHECK(b.writes==2&&b.n==5&&b.tx[2]==(hours?0x50:0x56)&&b.tx[3]==(hours?6:1));
+        if(id==142){r.tick(850);CHECK(c.idle.done&&!c.powered()&&b.writes==2);break;}
+        r.tick(15);r.echo();
+        uint8_t h[]={0x42,11,0xd0,6,0,9,2,1,55,0,12,0,0};
+        for(unsigned j=0;j<12;j++)h[12]^=h[j];
+        if(hours)r.rx(h);else r.rx({0x42,4,0xd6,1,0,0x91});
+        CHECK(c.idle.done&&c.idle.sample.length==(hours?8:1)&&!c.idle.verifiedWake&&!c.powered());
+        CHECK(b.writes==2&&!c.active());break;
+    }
+    case 143:{
+        OneShot q;Reading v;
+        CHECK(q.begin(now,Sample));q.echo=true;
+        const uint8_t a[]={0x42,11,0xd0,5,0x46,0x38,0x22,1,7,0xd0,0,0,0x16};
+        CHECK(q.parse(a,sizeof a,v)&&q.heatRaw==2000&&v.millivolts==14370);
+        Frame f;f.command=Sample;f.phase=Result;f.transaction=1;f.version=2;
+        uint8_t dst[2]={};
+        memcpy(f.token,"R5",2);
+        CHECK(!powerTail(f,&v,&q,dst));
+        memcpy(f.token+6,"P16",3);
+        CHECK(powerTail(f,&v,&q,dst)==2&&dst[0]==0xd0&&dst[1]==7);
+        f.version=4;q.heatRaw=0;
+        CHECK(powerTail(f,&v,&q,dst)==2&&!dst[0]&&!dst[1]);
+        v.millivolts=0;CHECK(!powerTail(f,&v,&q,dst));break;
+    }
+    case 144:{
+        SampleQueue queue;Frame f;f.version=2;f.command=Sample;f.transaction=5;
+        memcpy(f.token,"R5",2);
+        CHECK(!queue.offer(f,now,false,11001));
+        CHECK(queue.offer(f,now,false,10000)&&!queue.offer(f,now,false,1));
+        CHECK(!queue.expired(now+11999)&&queue.expired(now+12000));
+        CHECK(SampleQueue::delay(now+10500,now)==9500&&SampleQueue::delay(now+20100,now)==0);
+        queue.clear();f.command=Heat;CHECK(!queue.offer(f,now,true,1000));
+        f.command=Sample;CHECK(queue.offer(f,now,true,20000)&&queue.expired(now+25000));
+        queue.clear();f.command=Hours;CHECK(!queue.offer(f,now,true,20000));
+        f.version=4;CHECK(queue.offer(f,now,true,20000)&&queue.pending.command==Hours);
+        queue.clear();f.command=Errors;CHECK(queue.offer(f,now,false,11000)&&queue.pending.command==Errors);
+        queue.clear();f.command=Stop;CHECK(!queue.offer(f,now,true,10));
+        break;
+    }
+    case 145:{
+        r.wake();r.heatAck();r.tick(13500);
+        OneShot q;CHECK(!c.measure(q,now));r.tick(1500);
+        CHECK(c.state==Keep&&b.tx[2]==0x44);r.echo();r.rx({0x42,3,0xc4,0,0x85});
+        CHECK(!c.measure(q,now));r.tick(150);CHECK(c.measure(q,now)&&b.tx[3]==5);break;
+    }
+    case 146:{
+        EventRecord item,connected;Frame f;
+        f.version=4;f.command=Sample;f.phase=Result;f.outcome=Active;
+        memset(f.token,0x55,sizeof f.token);
+        Reading v{70,1,14370};OneShot q;q.heatRaw=2000;
+        item.command(f,false,0,0,&v,&q);
+        CHECK(item.bytes[0]==4&&item.bytes[7]==2&&item.bytes[16]==0xd0&&item.bytes[17]==7);
+        for(auto x:item.bytes)CHECK(x!=0x55);
+        connected.bluetooth(2,0x13);
+        CHECK(connected.bytes[0]==4&&!connected.bytes[1]&&connected.bytes[2]==2&&connected.bytes[3]==0x13);
+        for(unsigned j=4;j<24;j++)CHECK(!connected.bytes[j]);
+        break;
     }
     default: return -1;
     }

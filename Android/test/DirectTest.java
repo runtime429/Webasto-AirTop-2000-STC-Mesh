@@ -9,7 +9,58 @@ final class DirectTest {
         byte[] b=Arrays.copyOf(j.frame(),32+data.length);
         b[2]=4;b[20]=5;System.arraycopy(data,0,b,32,data.length);return b;
     }
+    static void telemetry(){
+        RadioContact contact=new RadioContact();
+        check(!contact.recent(0)&&contact.summary(0).contains("warte"));
+        contact.timeout();check(!contact.recent(1)&&contact.summary(1).contains("nicht"));
+        contact.answered(20);
+        check(contact.recent(20)&&contact.recent(90019)&&!contact.recent(90020));
+        contact.answered(90500);contact.timeout();
+        check(!contact.recent(91000)&&contact.summary(91000).contains("unbestätigt"));
+        contact.answered(93000);check(contact.recent(93001));
+        contact.reset();check(!contact.recent(93002));
+        History history=new History();
+        for(boolean radio:new boolean[]{false,true})for(boolean withVersion:new boolean[]{false,true}){
+            Job job=new Job(SAMPLE,24,40,0,withVersion);
+            int size=withVersion?56:32;
+            byte[] data=Arrays.copyOf(radio?job.radioFrame(0):job.frame(),size+(radio?3:2));
+            check(data[14]=='P'&&data[15]=='1'&&data[16]=='6');
+            data[2]=4;data[20]=6;data[28]=70;data[29]=1;data[30]=0x22;data[31]=0x38;
+            if(radio)data[size]=2;
+            if(withVersion){
+                byte[] ver="R16-2.7.26".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                System.arraycopy(ver,0,data,32,ver.length);
+            }
+            data[data.length-2]=(byte)0xd0;data[data.length-1]=7;
+            check(job.receive(Arrays.copyOf(data,data.length+1),1)==null);
+            Result r=job.receive(data,10);
+            check(r!=null&&r.watts==2000&&r.mv==14370&&r.temp==20&&r.flame==1);
+            check(r.recorderState==(radio?2:-1)&&(!withVersion||r.firmware.equals("R16-2.7.26")));
+            history.accept(r,false,10,10);check(history.last().value(2)==2000);
+        }
+        Job old=new Job(SAMPLE,24,40,0);
+        byte[] plain=Arrays.copyOf(old.frame(),32);plain[2]=4;plain[20]=6;plain[28]=70;plain[30]=0x22;plain[31]=0x38;
+        Result legacy=old.receive(plain,10);
+        check(legacy.watts==-1);history.accept(legacy,false,20,20);
+        check(Float.isNaN(history.last().value(2)));
+        Job fresh=new Job(SAMPLE,24,40,0);
+        byte[] zero=Arrays.copyOf(fresh.frame(),34);
+        System.arraycopy(plain,20,zero,20,12);zero[2]=4;
+        check(fresh.receive(zero,1).watts==0);
+        java.nio.ByteBuffer b=java.nio.ByteBuffer.allocate(57).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put(33,(byte)4);b.put(35,(byte)2);b.put(36,(byte)19);
+        check(ArchiveEntry.type(b,true).equals("BT Ereignis")&&ArchiveEntry.fields(b,true).contains("Getrennt;;HCI 0x13"));
+        check(ArchiveEntry.fields(b,true).split(";",-1).length==14);
+        b.put(34,(byte)SAMPLE);b.put(35,(byte)4);b.put(36,(byte)6);b.put(40,(byte)2);
+        b.putShort(49,(short)2000);b.putShort(55,(short)14370);
+        check(ArchiveEntry.fields(b,false).contains("T114 > Handy;Messwerte;Ergebnis;Aktiv"));
+        check(ArchiveEntry.power(b,false).equals("2000")&&ArchiveEntry.type(b,false).equals("BT TX"));
+        b.put(33,(byte)2);
+        check(ArchiveEntry.type(b,false).equals("LoRa TX")&&ArchiveEntry.power(b,false).equals("2000"));
+        System.out.println("PASS LoRa freshness and timeout, old and new power readings, BLE events and CSV");
+    }
     public static void main(String[] args)throws Exception{
+        telemetry();
         Job on=new Job(BT_ON,24,40,0);
         byte[] challenge=on.frame();challenge[2]=2;challenge[8]=33;
         check(on.receive(challenge,500)==null&&on.phase==2);

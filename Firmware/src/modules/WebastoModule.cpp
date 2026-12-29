@@ -9,7 +9,7 @@
 #include "AirTopPair.h"
 #include "../platform/nrf52/W447Ota.h"
 #ifdef HELTEC_T114
-#include "WBusController.h"
+#include "WebastoTelemetry.h"
 #include "WBusDebug.h"
 #include "T114Storage.h"
 #include "WBusRing.h"
@@ -38,9 +38,11 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                     n+=diagnostic->length;
                     memcpy(bytes+32,diagnostic->data,diagnostic->length);
                 }else if(f.command==Info||(readTag(f)&&f.token[2]==1)){
-                    snprintf((char*)bytes+32,24,"R15-%s",optstr(APP_VERSION));n=56;
+                    snprintf((char*)bytes+32,24,"R16-%s",optstr(APP_VERSION));n=56;
                 }
             }
+            n+=powerTail(f,reading,diagnostic,bytes+n);
+            recordLink(f,false,0,0,reading,diagnostic);
             directReply(bytes,n);
             return;
         }
@@ -61,7 +63,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(f.command==Info || (readTag(f) && f.token[2]==1)){
                 auto tail=p->decoded.payload.bytes+sizeof(Report);
                 memset(tail,0,24);
-                snprintf((char*)tail,24,"R15-%s",optstr(APP_VERSION));
+                snprintf((char*)tail,24,"R16-%s",optstr(APP_VERSION));
                 p->decoded.payload.size+=24;
             }
         }
@@ -69,6 +71,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         // Explicit opt-in keeps R12 clients and Bluetooth reports byte-compatible.
         if(reading && f.phase==Result && f.wantsRecorderStatus())
             p->decoded.payload.bytes[p->decoded.payload.size++]=archive.recordingState();
+        p->decoded.payload.size+=powerTail(f,reading,diagnostic,p->decoded.payload.bytes+p->decoded.payload.size);
 #endif
         if((f.command==Update || f.command==DirectOn) && f.phase==Result && f.outcome==Accepted) {
             if(!otaTicket(p->decoded.payload.bytes+sizeof(f)))return;
@@ -76,7 +79,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         }
         LOG_INFO("WB TX op=%u phase=%u result=%u remain=%us",f.command,f.phase,f.outcome,(unsigned)f.remaining);
 #ifdef HELTEC_T114
-        recordRadio(f,false,0,0,reading);
+        recordLink(f,false,0,0,reading,diagnostic);
 #endif
         service->sendToMesh(p);
     }
@@ -86,7 +89,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         Frame f;
         memcpy(&f,p.decoded.payload.bytes,sizeof(f));
 #ifdef HELTEC_T114
-        if(f.radioInput())recordRadio(f,true,p.rx_rssi,p.rx_snr,nullptr);
+        if(f.radioInput())recordLink(f,true,p.rx_rssi,p.rx_snr,nullptr,nullptr);
 #endif
         if (f.radioInput() && (!queued || f.command==Stop || inbox.command==ListenOnBoot)) {
             inbox=f;
@@ -228,7 +231,9 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
     StartupWindow startups{};
     OneShot query{};
     Frame readingRequest{},idleRequest{};
+    SampleQueue deferred{};
     bool queried=false;
+    uint32_t lastQuery=0;
     Frame latest{}, updateRequest{};
     uint32_t updateBegan=0;
     bool updating=false,offered=false;
@@ -269,20 +274,22 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
     bool localHeld=false;
     WBusDebug capture;
     WBusRing<T114Storage> archive;
-    void recordRadio(const Frame &f,bool rx,int16_t rssi,float snr,const Reading *value){
-        if(!archive.active||f.version==4)return;
-        // Never copy the wire token, BLE credentials, peer IDs or raw packet.
+    void recordLink(const Frame &f,bool rx,int16_t rssi,float snr,const Reading *value,const OneShot *sample){
+        if(!archive.active)return;
         capture.flush();
-        uint8_t item[24]={f.version,f.command,f.phase,f.outcome,f.temperature,f.duration,f.reserved};
-        memcpy(item+8,&f.remaining,4);
-        memcpy(item+12,&f.transaction,4);
-        if(rx){
-            int16_t quarterDb=int16_t(snr*4);
-            memcpy(item+16,&rssi,2);memcpy(item+18,&quarterDb,2);
-        }else if(value&&f.command==Sample&&f.phase==Result){
-            item[7]=1;memcpy(item+20,value,4);
+        EventRecord item;
+        item.command(f,rx,rssi,snr,value,sample);
+        archive.add(rx?5:6,millis(),item.bytes,sizeof item.bytes);
+    }
+    void bluetoothEvents(){
+        traceBluetooth(archive.active!=0);
+        uint8_t event,status;
+        for(unsigned n=0;n<16&&archive.active&&nextBluetoothEvent(event,status);n++){
+            capture.flush();
+            EventRecord item;
+            item.bluetooth(event,status);
+            archive.add(5,millis(),item.bytes,sizeof item.bytes);
         }
-        archive.add(rx?5:6,millis(),item,sizeof item);
     }
     bool restoreChecked=false;
     bool stopArchive(uint32_t now){
@@ -291,6 +298,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         return true;
     }
     void finishArchive(uint32_t now){
+        traceBluetooth(false);
         capture.flush();archive.stop(now);capture.sink=nullptr;capture.reset();
     }
     bool beginArchive(uint32_t id,uint64_t wall,uint32_t now,bool radio,bool restore=false){
@@ -405,15 +413,37 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         if (controller.active()) { f.temperature=controller.target; f.duration=controller.runtime; }
         transmit(f,&value,diag);
     }
+    bool measureNow(const Frame &f,uint32_t now){
+        if(queried&&SampleQueue::delay(now,lastQuery))return false;
+        if(!controller.measure(query,now,f.command))return false;
+        readingRequest=f;queried=true;lastQuery=now;
+        return true;
+    }
+    void serviceSample(uint32_t now,bool stop){
+        if(!deferred.full())return;
+        Frame f=deferred.pending;
+        if(f.version==4&&!directConnected()){deferred.clear();return;}
+        if(stop||deferred.expired(now)||updating||controller.replyDue||gate.valid()||
+           (deferred.running?!controller.active():controller.state!=Sleep)){
+            deferred.clear();report(f,missing(stop?ReadError::Interrupted:ReadError::Busy));return;
+        }
+        if(query.waiting||controller.idle.busy())return;
+        if(deferred.running?measureNow(f,now):controller.readIdle(now,f.command)){
+            if(!deferred.running)idleRequest=f;
+            deferred.clear();
+        }
+    }
     void readRequest(const Frame &f,uint32_t now) {
         bool diagnostic=f.command==Hours||f.command==Errors;
-        if((f.command==Sample||diagnostic) && !gate.valid() && digitalRead(stopPin)!=LOW && !query.waiting){
+        if((f.command==Sample||diagnostic)&&!gate.valid()&&digitalRead(stopPin)!=LOW&&!query.waiting&&!deferred.full()){
             if(controller.readIdle(now,f.command)){idleRequest=f;return;}
-            if((!queried || due(query.sent,20000)) && controller.measure(query,now,f.command)){
-                readingRequest=f;
-                queried=true;
-                return;
-            }
+            if(measureNow(f,now))return;
+            if(controller.state==Sleep&&controller.idle.coolingDown()&&!controller.idle.busy()&&
+               deferred.offer(f,now,false,SampleQueue::delay(now,controller.idle.ended)))return;
+            // Keep has priority. Retry in poll only while this heating run is active.
+            if((controller.state==Keep||controller.state==Running)&&!controller.replyDue&&
+               controller.remaining(now)>3&&deferred.offer(f,now,true,
+                   queried&&SampleQueue::delay(now,lastQuery)?SampleQueue::delay(now,lastQuery):1))return;
         }
         if(f.command==Sample||diagnostic){
             ReadError error=ReadError::Busy;
@@ -526,6 +556,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         directTick();
         bool wasCapturing=capture.enabled;
         archivePoll(now);
+        bluetoothEvents();
         if(archive.active){
             capture.renewed=now;
             capture.tick(true,now);
@@ -539,8 +570,10 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         Frame local{};
         if(directTake((uint8_t*)&local) && local.version==2 && (local.phase==Open||local.phase==Confirm)){
             local.version=4;
-            if(local.valid() && ((local.command!=Hours&&local.command!=Errors)||directRead(local)))
+            if(local.valid() && ((local.command!=Hours&&local.command!=Errors)||directRead(local))){
+                recordLink(local,true,0,0,nullptr,nullptr);
                 receive(local,now);
+            }
         }
         bool held=digitalRead(stopPin)==LOW;
         if (held && !localHeld) {
@@ -579,6 +612,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             report(readingRequest,missing(controller.state!=Running?ReadError::Interrupted:
                                           query.echo?ReadError::NoSensor:ReadError::NoSensorEcho));
         }
+        serviceSample(millis(),held||digitalRead(stopPin)==LOW);
         if(capture.count)capture.drain(debugSend);
         if(archive.token)archive.transmit(ringSend);
         if(capture.enabled||capture.count||archive.token)return 15;

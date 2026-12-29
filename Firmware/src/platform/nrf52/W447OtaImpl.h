@@ -176,6 +176,10 @@ bool ringSend(const uint8_t *bytes,uint16_t length){
     hvx.p_len=&length;hvx.p_data=const_cast<uint8_t*>(bytes);
     return sd_ble_gatts_hvx(archiveHandle,&hvx)==NRF_SUCCESS;
 }
+bool directConnected(){
+    const uint16_t h=directHandle;
+    return h!=BLE_CONN_HANDLE_INVALID&&directActive()&&!closingAt&&authenticated(h)&&directOut.notifyEnabled(h);
+}
 bool debugConnected(){
     const uint16_t h=traceHandle;
     return h!=BLE_CONN_HANDLE_INVALID&&h==directHandle&&directActive()&&!closingAt&&

@@ -113,6 +113,7 @@ struct OneShot {
     uint32_t sent=0;
     // Only the two read-only diagnostic indexes are selectable. No arbitrary W-Bus writes.
     uint8_t kind=Sample, data[59]={}, length=0;
+    uint16_t heatRaw=0xffff;
     uint8_t op() const { return kind==Errors?0x56:0x50; }
     uint8_t index() const { return kind==Errors?1:kind==Hours?6:5; }
     void request(uint8_t *msg) const {
@@ -122,7 +123,7 @@ struct OneShot {
     bool begin(uint32_t now,uint8_t type=Sample) {
         if(type!=Sample && type!=Hours && type!=Errors)return false;
         if (waiting) return false;
-        kind=type; length=0; memset(data,0,sizeof(data));waiting=true; echo=false; sent=now; return true;
+        kind=type; length=0; heatRaw=0xffff; memset(data,0,sizeof(data));waiting=true; echo=false; sent=now; return true;
     }
     bool parse(const uint8_t *b, unsigned n, Reading &out) {
         if (!waiting || due(sent,850)) return false;
@@ -137,6 +138,7 @@ struct OneShot {
         if (!echo || n!=13 || b[0]!=0x42 || b[2]!=0xd0 || b[3]!=5) return false;
         uint16_t mv=(uint16_t(b[5])<<8)|b[6];
         if (mv<6000 || mv>18000 || b[4]<10 || b[4]>135) return false;
+        heatRaw=uint16_t(b[8])<<8|b[9];
         out={b[4],uint8_t(b[7]<=1?b[7]:255),mv};
         waiting=false;
         return true;
