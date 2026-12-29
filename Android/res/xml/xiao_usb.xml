@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Runtime CDC identities only. Keep synchronized with Cdc.candidate. -->
+    <usb-device vendor-id="9114" product-id="33035"/>
+    <usb-device vendor-id="10374" product-id="358"/>
+</resources>

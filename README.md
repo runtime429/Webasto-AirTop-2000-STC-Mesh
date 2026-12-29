@@ -1,5 +1,9 @@
 # Webasto-AirTop-2000-STC-Mesh
 
+## Android 0.26 · USB-Start
+
+Android kann **W447 · Webasto** beim Anstecken des XIAO öffnen. Beim ersten Verbinden die App auswählen und, falls angeboten, die Auswahl speichern. Die App wiederholt den lokalen Verbindungsaufbau bei ausbleibenden Antworten. R16 bleibt unverändert. [Einrichtung und Fehlersuche](Android/RELEASE.md#usb-start-ab-android-026)
+
 ## Android 0.25 und R16 · Kontakt zum T114
 
 Die Startseite zeigt das Alter der letzten bestätigten LoRa-Antwort. Die Verbindung des Handys zum XIAO steht separat darunter. R16 liefert Heizleistung für die dritte Kurve, erweitert die Diagnose nach einer kurzen Aufweckantwort und erfasst bei aktivem Mitschnitt auch Bluetooth-Ereignisse und direkte Befehle. [Anzeige, CSV, Messverfahren und Installation](R16.md)
@@ -10,7 +14,7 @@ Die Startseite zeigt das Alter der letzten bestätigten LoRa-Antwort. Die Verbin
 
 ## Android 0.23 · APK herunterladen und später installieren
 
-Die App lädt das Update auch während des Verbindungsaufbaus, einer Aufnahme oder des Heizbetriebs. Falls die Installation warten muss, zeigt sie den Grund an. Unter **Firmware & Updates → Geprüfte APK installieren** lässt sich die Installation nachholen. Wenn eine ältere App den Download bereits vor dem Start sperrt, die [APK direkt herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.25/AirTop-Mesh-0.25.apk) und nach dem laufenden Vorgang über die bestehende App installieren.
+Die App lädt das Update auch während des Verbindungsaufbaus, einer Aufnahme oder des Heizbetriebs. Falls die Installation warten muss, zeigt sie den Grund an. Unter **Firmware & Updates → Geprüfte APK installieren** lässt sich die Installation nachholen. Wenn eine ältere App den Download bereits vor dem Start sperrt, die [APK direkt herunterladen](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.26/AirTop-Mesh-0.26.apk) und nach dem laufenden Vorgang über die bestehende App installieren.
 
 ## Kurze Aufweckantwort und Bluetooth-Update · R15 und Android 0.22
 
@@ -28,7 +32,7 @@ Die Bluetooth-Freigabe endet nach sechs Stunden. Der Mitschnitt läuft weiter, b
 
 **Praxistest steht aus.** Die echte Bluetooth-Verbindung, USB- und Bluetooth-Updates sowie der Mitschnitt am Fahrzeug sind noch zu prüfen.
 
-[Android-App 0.25](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.25/AirTop-Mesh-0.25.apk) · [Signiertes Firmwarepaket R16](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.25/w447.ota) · [Updateablauf und Kompatibilität](Android/RELEASE.md)
+[Android-App 0.26](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.26/AirTop-Mesh-0.26.apk) · [Signiertes Firmwarepaket R16](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.26/w447.ota) · [Updateablauf und Kompatibilität](Android/RELEASE.md)
 
 Ab Version 0.17 prüft die App beim Start auf neuere stabile Releases und öffnet nach dem Download die Android-Installation. Die APK enthält keine Board-Firmware. Für die direkte T114-Verbindung und Diagnose ist mindestens R10 erforderlich. Der Ringspeicher ist ab T114 R12 verfügbar. Die dauerhafte Aufnahme erfordert App 0.21 und mindestens T114 R13.
 
@@ -55,7 +59,7 @@ Fernbedienung und Telemetrie für die **Webasto Air Top 2000 STC** über Meshtas
 - Der T114 überwacht vor dem Fernstart den W-Bus. 17 Sekunden Ruhe sind die gewählte Reserve im Projekt. Sie schließen einen extern gestarteten Heizzyklus oder Nachlauf nicht sicher aus.
 - Die App kann beide Boards einzeln per USB oder Bluetooth aktualisieren. [Anleitung für Firmwareupdates](R10.md) · Für R16 die Dateien aus dem aktuellen Release verwenden.
 
-**[Offizielles Release R16 · Android 0.25](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r16-android-v0.25) · Praxistest steht aus**
+**[Offizielles Release R16 · Android 0.26](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/tag/r16-android-v0.26) · Praxistest steht aus**
 
 Mit [T114-Bluetooth und Diagnose](R10.md) kann das Handy nach der Freigabe über den XIAO sechs Stunden direkt mit dem T114 kommunizieren. Die App bietet unter **Firmware & Updates** eine eigene Suche nach neueren stabilen APKs an. Die lokalen Builds und Emulatortests sind bestanden. Die Prüfung mit den echten Geräten und der Heizung steht aus.
 

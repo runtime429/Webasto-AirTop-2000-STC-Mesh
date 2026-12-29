@@ -465,6 +465,7 @@ public final class Home extends Activity {
         getWindow().setStatusBarColor(PAPER);
         getWindow().setNavigationBarColor(PAPER);
         usb=getSystemService(UsbManager.class);
+        usbLaunch=b==null&&UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(getIntent().getAction());
         IntentFilter f=new IntentFilter(PERMIT);
         if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);
         ScrollView root=new ScrollView(this);root.setBackgroundColor(PAPER);
@@ -495,8 +496,9 @@ public final class Home extends Activity {
         useUsb(true);
     }
     void useUsb(boolean fallback){
-        if(UpdateFlow.usbRunning())return;
-        if(UsbSetup.open||(Session.current!=null&&Session.current.direct()))return;
+        if(UpdateFlow.usbRunning()||UpdateFlow.running())return;
+        Session current=Session.current;
+        if(UsbSetup.open||(current!=null&&(current.direct()||current.wireless&&current.busy)))return;
         if(pending!=null)return;
         if(fallback&&Session.current==null&&DirectLease.preferred(this)){
             if(DirectLease.restore(this)!=null){
@@ -681,13 +683,29 @@ public final class Home extends Activity {
         }
         if(!UpdateFlow.running()&&s.wireless&&pending==null&&Session.screen==this&&isResumedHere)useUsb(false);
     }
-    private boolean isResumedHere,autoOpen,permissionPending;
+    private boolean isResumedHere,autoOpen,permissionPending,usbLaunch;
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        if(UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())){
+            usbLaunch=true;
+            autoOpen=true;
+        }
+    }
     boolean updateVisible(){return isResumedHere&&!permissionPending&&pending==null;}
     private void tryOpening(){
         if(!isResumedHere||!autoOpen||pending!=null||permissionPending)return;
         autoOpen=false;
+        boolean attached=usbLaunch;
+        usbLaunch=false;
         if(UpdateFlow.usbRunning()||UsbFlasher.attached(usb))return;
         Session s=Session.current;
+        if(attached){
+            // Only consider a real CDC device in UsbManager's list, never intent extras.
+            if(UsbSetup.open||UpdateFlow.running()||UpdateFlow.verifying())return;
+            usbDeclined=false;
+            if(s==null||s.wireless&&!s.direct()&&!s.busy)useUsb(false);
+            return;
+        }
         if(s==null)useUsb(true);
         else s.opened();
     }

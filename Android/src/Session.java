@@ -464,14 +464,19 @@ public final class Session extends Service {
         return false;
     }
 
+    private String usbProblem;
     private void loop(){
+        SenderHandshake.Opening opening=new SenderHandshake.Opening();
         while(live){
             if(direct()){operateDirect();continue;}
             if(UpdateFlow.senderTransfer()){SystemClock.sleep(350);continue;}
             if(usbSwitch){wireless=false;usbSwitch=false;resetJobs();openingSample=true;}
             if(recovery.expired(now())){ui.post(this::expired);return;}
             long cutoff=recovery.until==0?now()+24000:recovery.until;
+            boolean initialUsb=!wireless&&!recovery.restored;
+            usbProblem="USB-Port nicht verfügbar";
             try{
+                if(initialUsb&&!opening.begin(now()))throw new IOException();
                 usbDrop=false;
                 UsbDevice d=wireless?null:findUsb();
                 if(!wireless){
@@ -479,7 +484,7 @@ public final class Session extends Service {
                     device=d.getDeviceName();
                 }
                 try(Link link=wireless?new BleLink(this,phonePeer,cutoff):new Cdc(usb,d)){
-                    if(live&&!usbSwitch&&!usbDrop)communicate(link,d);
+                    if(live&&!usbSwitch&&!usbDrop)communicate(link,d,initialUsb?opening:null);
                 }
             }catch(IOException|RuntimeException e){ /* No command or packet log. */ }
             updateLost();
@@ -493,7 +498,13 @@ public final class Session extends Service {
             if(firstLoss)resetJobs();
             recovery.lost(now());
             if(!recovery.restored){
-                String why=wireless?"Bluetooth nicht verfügbar · USB-Kopplung prüfen":"USB nicht verfügbar · Kabel und Freigabe prüfen";
+                if(initialUsb&&!usbDrop&&opening.retry(now())&&!UpdateFlow.usbRunning()){
+                    update("USB · "+usbProblem+" · verbinde erneut …","",null);
+                    SystemClock.sleep(650);
+                    if(!usbDrop)continue;
+                }
+                String why=wireless?"Bluetooth nicht verfügbar · USB-Kopplung prüfen":
+                    usbDrop?"USB · XIAO getrennt":"USB · "+usbProblem+" · Kabel und Freigabe prüfen";
                 ui.post(()->{if(live)end(why);});return;
             }
             if(!recovery.retry(now())){ui.post(this::expired);return;}
@@ -505,12 +516,11 @@ public final class Session extends Service {
             SystemClock.sleep(recovery.backoff(now()));
         }
     }
-    private void communicate(Link cable,UsbDevice d)throws IOException{
-            int nonce=id(),sender=0;boolean configDone=false;Route route=null;
+    private void communicate(Link cable,UsbDevice d,SenderHandshake.Opening opening)throws IOException{
+            Route route=null;
             Monitoring monitor=new Monitoring();
             long started=now(),heartbeat=started,checked=started;
-            if(!wireless)cable.send(Local.message(Local.GET));
-            cable.send(new PB().u(3,nonce).toByteArray());
+            SenderHandshake handshake=new SenderHandshake(!wireless,started);
             Job job=null;Decoder decoder=new Decoder();byte[] buffer=new byte[516];
             long inspect=0,lastLocal=started,sentAt=0;boolean legacyInfo=false,repeated=false;
             while(live&&!usbSwitch&&!usbDrop&&!direct()){
@@ -522,7 +532,13 @@ public final class Session extends Service {
                     if(!wireless&&(!usb.getDeviceList().containsKey(device)||!usb.hasPermission(d)))break;
                     if(!lock.isHeld())lock.acquire(10800000L);
                 }
-                if(!ready&&n-started>(recovery.until==0?30000L:12000L))break;
+                if(!ready){
+                    usbProblem=handshake.waiting();
+                    if((opening!=null&&opening.expired(n))||handshake.stalled(n)||
+                       n-started>(recovery.until==0?30000L:12000L))break;
+                    byte[] setup=handshake.request(n);
+                    if(setup!=null)cable.send(setup);
+                }
                 if(ready&&n-heartbeat>12000){cable.send(new PB().b(7,new PB().u(1,1).toByteArray()).toByteArray());heartbeat=n;}
                 if(ready){
                     if(UpdateFlow.verifying()){
@@ -597,8 +613,10 @@ public final class Session extends Service {
                     if(message==null)continue;
                     if(Local.response(message)){
                         lastLocal=now();local=new Local.State(message);rssi=cable.signal();
-                        if(configDone&&!ready&&local.op==Local.GET){
-                            if(recovery.expired(now())||!live||usbDrop||usbSwitch)return;
+                        if(!ready&&handshake.profile(local.op,lastLocal)){
+                            if(recovery.expired(lastLocal)||(opening!=null&&opening.expired(lastLocal))||
+                               !live||usbDrop||usbSwitch)return;
+                            int sender=handshake.sender();
                             try{route=new Route(message,sender);}
                             catch(IllegalArgumentException ex){
                                 live=false;
@@ -613,15 +631,9 @@ public final class Session extends Service {
                     Fields f; byte[] payload=null;
                     try{
                         f=new Fields(message);
-                        if(!configDone&&f.bytes[3]!=null)sender=new Fields(f.bytes[3]).n[1];
+                        if(!ready){handshake.config(f,now());continue;}
                         if(f.bytes[2]!=null&&ready&&job!=null)payload=route.fromRadio(f);
                     }catch(RuntimeException malformed){continue;}
-                    if(!ready&&f.n[7]==nonce){
-                        if(configDone)continue;
-                        configDone=true;
-                        cable.send(Local.message(Local.GET));
-                        continue;
-                    }
                     if(job==null||payload==null)continue;
                     long arrived=now();
                     int before=job.phase;
