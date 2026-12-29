@@ -79,6 +79,7 @@ final class BleLink extends BluetoothGattCallback implements Link {
             await(g.requestMtu(247),MTU,3500);
             if(mtu<115)throw new IOException("MTU");
             await(g.discoverServices(),DISCOVER,4500);
+            if(ticket!=null)T114Bootloader.application(g);
             BluetoothGattService svc=g.getService(ticket==null?SERVICE:UpdateFlow.SERVICE);
             if(svc==null)throw new IOException();
             tx=svc.getCharacteristic(ticket==null?TX:UUID.fromString("197a4472-6e9a-471d-81ab-0f50fd268a20"));

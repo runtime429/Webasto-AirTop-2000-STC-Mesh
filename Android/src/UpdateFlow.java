@@ -117,7 +117,9 @@ final class UpdateFlow {
         int d=(int)(h.getResources().getDisplayMetrics().density*18);
         LinearLayout body=new LinearLayout(h);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(d,d/2,d,0);
         TextView versions=new TextView(h),message=new TextView(h),hint=new TextView(h);
-        TextView detail=new TextView(h);
+        TextView detail=new TextView(h),services=new TextView(h);
+        services.setTextSize(14);services.setTextColor(0xffcbdae7);
+        services.setPadding(0,d/2,0,d/2);services.setTextIsSelectable(true);
         detail.setTextColor(0xffffce95);detail.setTextIsSelectable(true);
         versions.setTextSize(17);versions.setLineSpacing(d/3,1);versions.setTextColor(Color.WHITE);
         message.setTextSize(16);message.setTextColor(0xff9ad4ff);message.setPadding(0,d/2,0,d/2);
@@ -131,7 +133,7 @@ final class UpdateFlow {
         AppRelease.bind(h,apk);
         github.setText("Firmware auf GitHub prüfen");github.setOnClickListener(v->load(h,null,true));
         file.setText("Signierte Datei öffnen");retry.setText("Abgebrochenes Update wiederholen");
-        for(View v:new View[]{versions,message,progress,detail,github,file,usb,t,x,retry,hint,apk})body.addView(v);
+        for(View v:new View[]{versions,message,progress,detail,github,file,usb,t,x,retry,services,hint,apk})body.addView(v);
         ScrollView scroll=new ScrollView(h);scroll.addView(body);
         AlertDialog box=new AlertDialog.Builder(h).setTitle("Firmware & Updates").setView(scroll).setNegativeButton("Schließen",null).create();
         t.setOnClickListener(v->ask(h,true,false));x.setOnClickListener(v->ask(h,false,false));
@@ -148,6 +150,8 @@ final class UpdateFlow {
                 message.setText(importing?"Paket wird geprüft …":status+displayPin);
                 if(!lastFailure.contentEquals(detail.getText()))detail.setText(lastFailure);
                 detail.setVisibility(lastFailure.isEmpty()?View.GONE:View.VISIBLE);
+                String summary=T114Bootloader.checks.display();
+                if(!summary.contentEquals(services.getText()))services.setText(summary);
                 progress.setVisibility(stage!=0||importing?View.VISIBLE:View.GONE);
                 progress.setIndeterminate(percent<0);if(percent>=0)progress.setProgress(percent);
                 boolean idle=stage==0&&!importing&&r>0;
@@ -172,7 +176,7 @@ final class UpdateFlow {
     }
     static void ask(Home h,boolean t,boolean retry){
         String name=t?"T114":"XIAO";
-        if(t&&!retry&&Build.VERSION.SDK_INT<31&&h.checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")!=0){
+        if(t&&Build.VERSION.SDK_INT<31&&h.checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")!=0){
             h.requestPermissions(new String[]{"android.permission.ACCESS_FINE_LOCATION"},83);return;
         }
         if(Build.VERSION.SDK_INT>=31&&(h.checkSelfPermission("android.permission.BLUETOOTH_CONNECT")!=0||
@@ -197,6 +201,7 @@ final class UpdateFlow {
         }
         try{
             receiver=t;target=chosen.revision;percent=-1;lastFailure="";
+            if(t)T114Bootloader.checks.reset();
             payload=new File(app.getFilesDir(),t?"t114.zip":"xiao.zip");
             try(FileOutputStream out=new FileOutputStream(payload)){out.write(chosen.image(t));}
             ++epoch;
@@ -274,6 +279,7 @@ final class UpdateFlow {
                 g=d.connectGatt(app,false,cb,BluetoothDevice.TRANSPORT_LE);
                 if(g==null||!Integer.valueOf(1).equals(q.poll(18,TimeUnit.SECONDS)))throw new IOException();
                 if(!g.discoverServices()||!Integer.valueOf(2).equals(q.poll(10,TimeUnit.SECONDS)))throw new IOException();
+                T114Bootloader.application(g);
                 BluetoothGattService svc=g.getService(SERVICE);
                 BluetoothGattCharacteristic auth=svc==null?null:svc.getCharacteristic(CONTROL);
                 if(auth==null||stage!=2||instance!=epoch)throw new IOException();
@@ -293,10 +299,46 @@ final class UpdateFlow {
             }
         },"W447-release").start();
     }
+    static boolean receiverDfu(){return stage==3&&receiver;}
+    static void radioAnswered(Context context){
+        if(stage!=0)return;
+        SharedPreferences saved=context.getSharedPreferences("firmware",0);
+        if(saved.contains("retry")&&saved.getBoolean("targetT",false))
+            saved.edit().remove("retry").apply();
+    }
     private static void launch(String address,boolean recovery){
         prefs().edit().putString("retry",address).putBoolean("targetT",receiver).putInt("release",target).commit();
-        int instance=epoch;
-        state("Bootloader wird gesucht …");
+        if(receiver)scanReceiver(address,false);
+        else transfer(address,recovery?100:3500,false);
+    }
+    private static void scanReceiver(String address,boolean repeated){
+        final int instance=epoch;
+        T114Bootloader.checks.scanning(repeated);
+        state(repeated?"4102 · prüfe T114_DFU erneut …":"Suche gekoppelten T114_DFU …");
+        timeout(20000,2,"Bootloader-Suche abgelaufen");
+        new Thread(()->{
+            T114Bootloader.Scan scan;
+            try{
+                BluetoothAdapter adapter=app.getSystemService(BluetoothManager.class).getAdapter();
+                scan=T114Bootloader.find(adapter,address);
+            }catch(RuntimeException e){scan=T114Bootloader.Scan.FAILED;}
+            final T114Bootloader.Scan result=scan;
+            ui.post(()->{
+                if(instance!=epoch||stage!=2)return;
+                boolean failed=result==T114Bootloader.Scan.FAILED;
+                T114Bootloader.checks.result(result==T114Bootloader.Scan.FOUND,failed);
+                if(failed){complete("Bluetooth-Suche fehlgeschlagen · Berechtigung und Bluetooth prüfen");return;}
+                if(result!=T114Bootloader.Scan.FOUND){
+                    complete("T114_DFU nicht gefunden · bei LoRa-Antwort reguläres T114-Update wählen");
+                    return;
+                }
+                transfer(address,900,repeated);
+            });
+        },"T114-DFU-Scan").start();
+    }
+    private static void transfer(String address,int delay,boolean repeated){
+        final int instance=epoch;
+        state(receiver?"T114_DFU gefunden · verbinde …":"Bootloader wird gesucht …");
         ui.postDelayed(()->{
             if(stage!=2||epoch!=instance)return;
             try{
@@ -320,6 +362,18 @@ final class UpdateFlow {
                     public void onFirmwareValidating(String a){phase("Bootloader prüft Daten");}
                     public void onError(String a,int code,int type,String msg){
                         if(instance!=epoch)return;
+                        if(DfuChecklist.retry(receiver,code,type,percent,repeated)){
+                            // Nordic has closed GATT. Retry discovery once, never a partial transfer.
+                            DfuServiceListenerHelper.unregisterProgressListener(app,listener);
+                            listener=null;
+                            stage=2;
+                            final int next=++epoch;
+                            state("4102 · Dienste werden einmal neu gesucht …");
+                            ui.postDelayed(()->{
+                                if(epoch==next&&stage==2)scanReceiver(address,true);
+                            },1500);
+                            return;
+                        }
                         lastFailure=DfuStatus.describe(receiver,target,phase,percent,code,type,msg);
                         complete("DFU-Fehler "+code+" · Gerät mit Strom versorgt lassen");
                     }
@@ -338,6 +392,6 @@ final class UpdateFlow {
                     .setPacketsReceiptNotificationsValue(10).setNumberOfRetries(0)
                     .setForeground(true).start(app,Updater.class);
             }catch(Exception e){complete("Bootloader nicht erreichbar · Kopplung prüfen");}
-        },recovery?100:3500);
+        },delay);
     }
 }

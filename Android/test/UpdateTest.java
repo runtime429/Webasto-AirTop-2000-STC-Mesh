@@ -34,6 +34,31 @@ final class UpdateTest {
     }
     public static void main(String[] args)throws Exception {
         apkCache();
+        String mac="11:22:33:44:55:AA";
+        check(DfuChecklist.matches(mac,mac.toLowerCase(),true,10,11,"T114_DFU",true,false));
+        check(!DfuChecklist.matches(mac,"11:22:33:44:55:AB",true,10,11,"T114_DFU",true,false));
+        check(!DfuChecklist.matches(mac,mac,false,10,11,"T114_DFU",true,false));
+        check(!DfuChecklist.matches(mac,mac,true,10,9,"T114_DFU",true,false));
+        check(!DfuChecklist.matches(mac,mac,true,10,11,"W447-T114",true,false));
+        check(!DfuChecklist.matches(mac,mac,true,10,11,"XIAO_DFU",true,false));
+        check(!DfuChecklist.matches(mac,mac,true,10,11,"T114_DFU",false,false));
+        check(!DfuChecklist.matches(mac,mac,true,10,11,"T114_DFU",true,true));
+        check(DfuChecklist.retry(true,4102,0,-1,false));
+        check(!DfuChecklist.retry(true,4102,0,-1,true)&&!DfuChecklist.retry(false,4102,0,-1,false));
+        check(!DfuChecklist.retry(true,4102,0,0,false)&&!DfuChecklist.retry(true,4102,0,10,false));
+        check(!DfuChecklist.retry(true,4102,3,-1,false)&&!DfuChecklist.retry(true,2104,0,-1,false));
+        DfuChecklist list=new DfuChecklist();
+        String blank=list.display();
+        check(blank.contains("T114_DFU offen")&&blank.contains("Daten (1532) · offen"));
+        list.application(true,true);
+        list.scanning(false);list.result(true,false);list.discovery(true,false,false,false,false);
+        check(list.display().contains("Dienste-Cache")&&list.display().contains("T114_DFU gefunden"));
+        list.scanning(true);list.result(true,false);list.discovery(false,true,true,false,true);
+        check(list.display().contains("(2902) · fehlt")&&!list.display().contains("Dienste-Cache"));
+        list.discovery(false,true,true,true,true);
+        check(list.display().contains("2. Suche")&&!list.display().contains("fehlt"));
+        list.reset();check(blank.equals(list.display()));
+        System.out.println("PASS bonded T114 advertisement, stale services, CCCD, one 4102 retry before transfer only");
         String early=DfuStatus.describe(true,15,"Dienste prüfen",-1,4102,0,"SERVICE NOT FOUND");
         check(early.contains("T114 · R15")&&early.contains("Dienste prüfen")&&early.contains("4102")
             &&early.contains("SERVICE NOT FOUND")&&early.contains("Noch keine Prozentmeldung")&&!early.contains("0 %"));

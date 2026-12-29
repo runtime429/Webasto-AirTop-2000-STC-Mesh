@@ -645,6 +645,7 @@ public final class Session extends Service {
                     signal=loRaPercent<0?"–":String.format(Locale.GERMANY,"%d dBm · SNR %.1f dB",packet.n[12],Float.intBitsToFloat(packet.n[8]));
                     radioContact.answered(arrived);refreshView();
                     if(r==null)continue;
+                    UpdateFlow.radioAnswered(this);
                     if(r.recorderState>=0)recorderState=r.recorderState;
                     if(job.recorder()){
                         // A recorder ACK never changes heater status, profile or alarm state.

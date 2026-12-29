@@ -14,7 +14,9 @@ final class DfuStatus {
             case 3:source="Bootloader";break;
             default:source="DFU";
         }
-        String advice=type==0&&serviceError(code)?
+        String advice=receiver&&type==0&&code==4102?
+            "Android findet die DFU-Merkmale nicht. Diensteliste prüfen. Bei LoRa-Antwort das T114-Update regulär starten. Sonst USB am Prüfstand verwenden.":
+            type==0&&serviceError(code)?
             "Bluetooth-Dienste prüfen. Im Bootloader „Abgebrochenes Update wiederholen“ wählen.":
             "Falls das Gerät im Bootloader bleibt, Update wiederholen oder USB am Prüfstand verwenden.";
         return (receiver?"T114":"XIAO")+" · R"+revision+" · DFU-Fehler "+code+"\n"+

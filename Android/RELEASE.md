@@ -1,6 +1,6 @@
-# Android-App 0.26
+# Android-App 0.27
 
-Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.26/AirTop-Mesh-0.26.apk) einmal über die bisherige, mit demselben Zertifikat signierte Version installieren. Ab Version 0.17 sucht die App beim Start nach Updates.
+Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.27/AirTop-Mesh-0.27.apk) einmal über die bisherige, mit demselben Zertifikat signierte Version installieren. Ab Version 0.17 sucht die App beim Start nach Updates.
 
 - Die App prüft die letzten 30 [GitHub-Releases](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases). Entwürfe und Vorabversionen werden übersprungen. Die Abfrage geht an GitHub und enthält keine Heizungsdaten oder Gerätekennungen.
 - Ab 0.23 lädt die App neuere APKs unabhängig vom Verbindungsaufbau und Heizbetrieb herunter. Die Installation trennt die Verbindung. Bei laufendem Geräteupdate, USB-Einrichtung, Heizbetrieb, direkter Aufnahme, ausstehendem Befehl oder Verbindungsaufbau zeigt die App an, worauf sie wartet. Nach dem Ende des Vorgangs unter **Firmware & Updates → Geprüfte APK installieren** fortfahren.
@@ -8,6 +8,28 @@ Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/
 - Falls eine alte Version nur „Neue App verfügbar“ anzeigt, die oben verlinkte APK einmal direkt öffnen und über die vorhandene App installieren, sobald die Heizung und laufende Vorgänge beendet sind. Eine Deinstallation ist nicht erforderlich.
 - Die App prüft die von GitHub gemeldete SHA-256-Prüfsumme, Paketkennung, Versionsname, höheren Versionscode und die Übereinstimmung der Signatur. Android kann die Freigabe für diese Installationsquelle und eine Bestätigung verlangen. Nach der Installation die App neu öffnen.
 - Unter **Firmware & Updates → Android-App → Update suchen** bleibt die manuelle Abfrage verfügbar. Offline funktioniert die Steuerung unabhängig von GitHub.
+
+## T114 und DFU-Fehler 4102
+
+Unter **Firmware & Updates** steht die Bluetooth-Checkliste auch ohne Verbindung zur Verfügung. Sie zeigt die letzte Beobachtung je Phase im aktuellen App-Prozess. **Offen** bedeutet, dass die App diesen Schritt noch nicht geprüft hat. Die Anzeige selbst startet weder Bluetooth noch ein Update. Die App speichert diese Liste nicht dauerhaft.
+
+| Prüfschritt | Bedeutung |
+| --- | --- |
+| Webasto und Freigabe | Dienst der normalen Firmware und Steuermerkmal für den Bootloaderwechsel |
+| T114_DFU | Aktuelle Ankündigung des gekoppelten T114 mit passender Adresse, Name und DFU-Dienst |
+| DFU-Dienst 1530 | Android sieht den Nordic-Legacy-DFU-Dienst nach dem Verbinden |
+| Steuerung 1531 und Benachrichtigungen 2902 | Steuermerkmal und Deskriptor für die Rückmeldungen des Bootloaders |
+| Daten 1532 | Merkmal für die Übertragung des Firmwarepakets |
+
+Die [Meshtastic-Bootloader-Dokumentation](https://github.com/meshtastic/nRF52_Bootloader/tree/2.6.3) beschreibt die Übergabe der Kopplung. Der gekoppelte T114 behält seine Adresse. Wird der Bootloader angekündigt, Android meldet aber weiter den normalen Webasto-Dienst, ist eine veraltete Diensteliste möglich. Fehler 4102 allein beweist die Ursache nicht. Der [Nordic-Protokolltreiber](src/no/nordicsemi/android/dfu/LegacyDfuImpl.java) benötigt alle oben genannten DFU-Merkmale.
+
+Bei 4102 Typ 0 vor der ersten Fortschrittsmeldung versucht die App, die Diensteliste zu erneuern und den Bootloader einmal neu zu suchen. Android kann die Aktualisierung ablehnen. Schon bei gemeldeten 0 % gibt es diesen automatischen Neuversuch nicht mehr. Die Suche ist auf den gekoppelten T114 mit dem Ankündigungsformat von Bootloader 2.6.3 ausgelegt. Bei abweichendem Namen, anderer Adresse oder fehlender Dienstkennung stoppt die App vor der Übertragung.
+
+### Nach einem abgebrochenen Versuch
+
+1. Antwortet der T114 wieder über LoRa, **Bluetooth · T114 aktualisieren** über den XIAO verwenden. **Abgebrochenes Update wiederholen** ist nur für einen noch laufenden Bootloader mit demselben Paket gedacht. Eine neue bestätigte LoRa-Antwort außerhalb des Updates entfernt die alte Wiederholungsoption für den T114.
+2. Vor dem Update Heizung und Nachlauf vollständig beenden. Aufnahme beenden und T114-Bluetooth deaktivieren. Bei stabiler Versorgung mit dem XIAO verbinden, in der Nähe bleiben und den regulären Updatevorgang bestätigen.
+3. Bei erneuter Störung die Checkliste und den Fehlertext vor dem Schließen sichern. Bei unklarem Zustand das [USB-Verfahren am Prüfstand](../R10.md) verwenden. Während der Übertragung weder zurücksetzen noch die Stromversorgung trennen.
 
 ## USB-Start ab Android 0.26
 
@@ -35,7 +57,7 @@ Bislang wurden die ersten Anfragen direkt nacheinander gesendet. Jetzt wartet di
 
 ## T114 mit dem Smartphone verbinden
 
-Im Menü **Fahrzeug und Verbindung** gibt es zwei getrennte Bereiche. Android 0.26 funktioniert auch mit der bisherigen Firmware R15.
+Im Menü **Fahrzeug und Verbindung** gibt es zwei getrennte Bereiche. Android 0.27 funktioniert auch mit der bisherigen Firmware R15.
 
 | Bereich | Auswahl | Wirkung |
 | --- | --- | --- |
@@ -67,8 +89,8 @@ Der Download aktualisiert ausschließlich die App. Für den regulären Betrieb i
 
 Neue fertige App- und Firmwareversionen werden nach den Softwaretests als offizielle, öffentliche GitHub-Releases veröffentlicht. Dazu gehören der zugehörige Quellstand und Tag, die APK bei App-Updates, das signierte Paket und beide UF2-Dateien bei Firmwareupdates sowie SHA256SUMS.txt. Noch ausstehende Praxistests im Release deutlich nennen. Vor dem Hochladen auf private Schlüssel und persönliche Gerätekennungen prüfen. Anschließend die öffentlichen Downloads, Prüfsummen und die Updateerkennung der App prüfen.
 
-Eine stabile APK unter dem Namen `AirTop-Mesh-0.26.apk` oder beispielsweise `AirTop-Mesh-0.26.1.apk` als Release-Datei hochladen. Der numerische Versionsname muss zum Dateinamen passen. Versionscode erhöhen, die Paketkennung `de.vito.fernwaerme` beibehalten und mit demselben privaten App-Schlüssel signieren. Ein lokaler Neubau mit neu erzeugtem Testschlüssel ist eine andere Signatur. Private Schlüssel gehören weder ins Repository noch in Release-Dateien.
+Eine stabile APK unter dem Namen `AirTop-Mesh-0.27.apk` oder beispielsweise `AirTop-Mesh-0.27.1.apk` als Release-Datei hochladen. Der numerische Versionsname muss zum Dateinamen passen. Versionscode erhöhen, die Paketkennung `de.vito.fernwaerme` beibehalten und mit demselben privaten App-Schlüssel signieren. Ein lokaler Neubau mit neu erzeugtem Testschlüssel ist eine andere Signatur. Private Schlüssel gehören weder ins Repository noch in Release-Dateien.
 
 Der Standardschalter für ein zusätzliches lokales Firmwarepaket ist deaktiviert. Für einen privaten Prüfstandsbau kann `Android/build.ps1` mit `-IncludeFirmware` aufgerufen werden. Niemals eine APK mit ungetesteter Fahrzeugfirmware veröffentlichen.
 
-Für ein gemeinsames Release den Tag beispielsweise `r16-android-v0.26` nennen und das mit Revision 16 signierte Paket als `w447.ota` anhängen. Die App prüft die größte Firmware-Revision der letzten 30 stabilen Einträge getrennt von der APK-Version. Tags für reine Firmwareupdates können beispielsweise `r13` heißen.
+Für ein gemeinsames Release den Tag beispielsweise `r16-android-v0.27` nennen und das mit Revision 16 signierte Paket als `w447.ota` anhängen. Die App prüft die größte Firmware-Revision der letzten 30 stabilen Einträge getrennt von der APK-Version. Tags für reine Firmwareupdates können beispielsweise `r13` heißen.
