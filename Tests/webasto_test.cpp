@@ -680,6 +680,41 @@ extern "C" int tests(unsigned id){
         for(unsigned j=4;j<24;j++)CHECK(!connected.bytes[j]);
         break;
     }
+    case 147:case 148:case 149:case 150:case 151:{
+        CHECK(!c.readIdle(now,Errors,true)&&!c.readIdle(now,Sample,true));
+        CHECK(c.readIdle(now,Hours,true));
+        r.tick(16999);CHECK(!b.writes);r.tick(1);r.tick(15);r.echo();
+        r.rx({0x42,4,0x7f,0x50,0x11,0x78});r.tick(500);
+        CHECK(b.writes==2&&b.tx[2]==0x50&&b.tx[3]==6);
+        r.tick(15);r.echo();
+        uint8_t h[]={0x42,11,0xd0,6,0,9,2,1,55,0,12,0,0};
+        for(unsigned j=0;j<12;j++)h[12]^=h[j];
+        if(id==151)h[12]^=1;
+        r.rx(h);
+        if(id==151){CHECK(c.idle.done&&!c.powered()&&b.writes==2);break;}
+        CHECK(!c.idle.done&&c.idle.secondRead&&c.powered()&&c.idle.hours[1]==9);
+        r.tick(499);CHECK(b.writes==2);
+        if(id==148)r.rx({0x34});
+        r.tick(1,id==149);
+        if(id==148||id==149){CHECK(c.idle.done&&!c.powered()&&b.writes==2);break;}
+        CHECK(b.writes==3&&b.tx[2]==0x56&&b.tx[3]==1);
+        if(id==150){r.tick(850);CHECK(c.idle.done&&!c.idle.sample.length&&!c.powered());break;}
+        r.tick(15);r.echo();r.rx({0x42,4,0xd6,1,0,0x91});
+        CHECK(c.idle.done&&c.idle.sample.length==1&&!c.idle.verifiedWake&&!c.powered());
+        CHECK(b.writes==3&&!c.active()&&c.idle.coolingDown());
+        break;
+    }
+    case 152:{
+        SampleQueue q;Frame f;f.command=Hours;f.version=4;f.transaction=19;
+        memcpy(f.token,"R5",2);memcpy(f.token+3,"D17",3);f.token[6]=1;
+        CHECK(bothReads(f)&&q.offer(f,now,false,20000)&&!q.expired(now+20000)&&q.expired(now+25000));
+        f.phase=Result;
+        OneShot response;response.kind=Errors;response.length=59;response.data[0]=29;
+        uint8_t h[8]={4,5,6}, out[68]={};out[67]=30;
+        CHECK(diagnosticTail(f,response,h,out)==67&&out[0]==4&&out[8]==29&&out[67]==30);
+        response.data[0]=30;CHECK(!diagnosticTail(f,response,h,out));
+        f.version=2;CHECK(!diagnostic17(f)&&!bothReads(f));break;
+    }
     default: return -1;
     }
     return 0;

@@ -56,6 +56,12 @@ public final class Session extends Service {
     private final Alerts alerts=new Alerts();
     final RadioContact radioContact=new RadioContact();
     private final Local.Commands manual=new Local.Commands();
+    final DiagnosticQueue diagnoses=new DiagnosticQueue();
+    synchronized void diagnose(int mask){
+        if(!direct()||!live||!ready||leaveDirect||screen==null||UpdateFlow.running()||
+           UpdateFlow.verifying()||(busy&&!diagnoses.busy()))return;
+        diagnoses.offer(mask,now());busy=true;screen.render(null);
+    }
     private final ReceiverAccess.Renewal renewal=new ReceiverAccess.Renewal();
     volatile String bluetoothStatus="";
     volatile boolean grantConfirmed;
@@ -204,7 +210,7 @@ public final class Session extends Service {
         return START_NOT_STICKY;
     }
     private synchronized void resetJobs(){
-        recorderState=-1;
+        diagnoses.reset();recorderState=-1;
         grantConfirmed=false;bluetoothStatus="";renewal.reset();generation++;busy=active=sampling=retryQueued=false;sampleMillis=-1;manual.reset();admin.set(null);
         local=null;rssi=0;radioContact.reset();loRaPercent=-1;remote=signal="–";next=0;
     }
@@ -238,12 +244,12 @@ public final class Session extends Service {
         super.onDestroy();
     }
     synchronized void request(int cmd,int temp,int duration){
-        if((cmd==HOURS||cmd==ERRORS)&&!direct())return;
+        if(cmd==HOURS||cmd==ERRORS){diagnose(cmd==HOURS?DiagnosticQueue.TIME:DiagnosticQueue.FAULTS);return;}
         if(cmd==BT_ON&&direct())return;
         if((cmd==RECORD_ON||cmd==RECORD_OFF)&&(direct()||UpdateBundle.revision(remote)<13))return;
         if((cmd>=BT_ON)&&(busy||sampling||screen==null||UpdateFlow.verifying()))return;
         if(UpdateFlow.running()||!live||!ready||((cmd==START||cmd==ADJUST)&&(busy||screen==null)))return;
-        if(cmd==STOP)renewal.reset();
+        if(cmd==STOP){renewal.reset();diagnoses.reset();}
         if(!manual.offer(new Job(cmd,temp,duration,now())))return;
         if(cmd==START||cmd==ADJUST||cmd==STOP||cmd>=BT_ON)busy=true;
         if(screen!=null)screen.render(null);
@@ -331,7 +337,7 @@ public final class Session extends Service {
             }catch(Exception e){
                 pinHint="";first=false;
                 if(ready)lostAt=now();
-                boolean uncertain=busy;
+                boolean uncertain=busy&&!diagnoses.busy();
                 ready=false;resetJobs();
                 if(uncertain)update("Auftrag unbestätigt · Heizstatus prüfen","Auftrag unbestätigt",null,true);
                 if(leaveDirect||now()>=directUntil)break;
@@ -408,6 +414,13 @@ public final class Session extends Service {
                 }
             }
             Job task=ready?manual.take():null;
+            if(task==null&&ready&&job==null&&diagnoses.busy()){
+                if(diagnoses.expired(n)){
+                    diagnoses.reset();busy=false;
+                    update("Diagnose abgelaufen · bitte neu anfordern","",null);continue;
+                }
+                task=diagnoses.take(n,UpdateBundle.revision(remote),active);
+            }
             if(task!=null){
                 if(n>=task.deadline){busy=false;update("Auftrag abgelaufen","",null);continue;}
                 if(job!=null&&!job.read()&&task.command!=STOP){busy=false;continue;}
@@ -416,11 +429,15 @@ public final class Session extends Service {
                 sampling=job.command==SAMPLE;
                 sent=n;link.send(job.frame());
                 update(job.diagnostic()?"Diagnose wird gelesen …":"T114 · Auftrag gesendet","",null);
-            }else if(job==null&&n>=next){
+            }else if(job==null&&!diagnoses.busy()&&n>=next){
                 repeated=retryQueued;retryQueued=false;
                 int op=repeated?SAMPLE:Monitoring.poll(false,active,openingSample);
                 openingSample=false;
                 job=new Job(op,24,40,n);sampling=op==SAMPLE;sent=n;link.send(job.frame());
+            }
+            if(job!=null&&n>=job.deadline&&job.diagnostic()){
+                diagnoses.reset();busy=false;job=null;next=n+22000;
+                update("Diagnose · keine Antwort vom T114","",null);continue;
             }
             if(job!=null&&n>=job.deadline)throw new IOException();
             if(job!=null&&job.confirm(n)){
@@ -434,10 +451,15 @@ public final class Session extends Service {
             int cmd=job.command;
             if(cmd==BT_OFF){if(r.code==1)return true;throw new IOException();}
             if(job.diagnostic()){
-                String text=Diagnostics.describe(cmd,r);
-                job=null;busy=sampling=false;next=time+22000;
-                ui.post(()->{if(screen!=null&&live&&direct())screen.showDiagnostic(cmd,text);});
-                update("T114 direkt · Diagnose abgeschlossen","",null);continue;
+                if(r.waitStage!=0){diagnoses.progress(r,time);refreshView();continue;}
+                String text=diagnoses.finish(cmd,r,time);
+                job=null;sampling=false;next=time+22000;
+                if(text==null){refreshView();continue;}
+                busy=diagnoses.busy();
+                long stamp=generation;
+                ui.post(()->{if(screen!=null&&live&&direct()&&generation==stamp)screen.showDiagnostic(text);});
+                update(r.readError==0?"T114 direkt · Diagnose abgeschlossen":"Diagnose · "+Monitoring.readFailure(r.readError),"",null);
+                continue;
             }
             if(cmd==INFO){
                 if(UpdateBundle.revision(r.firmware)<10)throw new IOException();
@@ -451,9 +473,12 @@ public final class Session extends Service {
                 if(UpdateBundle.revision(remote)>=12)archive=new WBusArchive(logs,ticket.address,capture,UpdateBundle.revision(remote)>=13);
                 bluetoothStatus="";ready=true;openingSample=true;
             }
-            if(cmd==SAMPLE&&Monitoring.measured(r))sampleMillis=time-sent;
+            if(cmd==SAMPLE){
+                if(Monitoring.measured(r))sampleMillis=time-sent;
+                if(Monitoring.measured(r)||r.readError>=0x83)diagnoses.measured(time);
+            }
             boolean was=active;active=r.active()||(r.code==3&&was);
-            job=null;busy=sampling=false;
+            job=null;sampling=false;busy=diagnoses.busy();
             retryQueued=Monitoring.retry(cmd,r,was,repeated);
             next=retryQueued?time+Monitoring.RETRY_MS:openingSample?0:time+Monitoring.delay(cmd,r,was);
             String alarm=alerts.update(r);

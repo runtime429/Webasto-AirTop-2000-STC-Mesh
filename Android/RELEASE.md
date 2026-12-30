@@ -1,6 +1,6 @@
-# Android-App 0.27
+# Android-App 0.28
 
-Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r16-android-v0.27/AirTop-Mesh-0.27.apk) einmal über die bisherige, mit demselben Zertifikat signierte Version installieren. Ab Version 0.17 sucht die App beim Start nach Updates.
+Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases/download/r17-android-v0.28/AirTop-Mesh-0.28.apk) einmal über die bisherige, mit demselben Zertifikat signierte Version installieren. Ab Version 0.17 sucht die App beim Start nach Updates.
 
 - Die App prüft die letzten 30 [GitHub-Releases](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/releases). Entwürfe und Vorabversionen werden übersprungen. Die Abfrage geht an GitHub und enthält keine Heizungsdaten oder Gerätekennungen.
 - Ab 0.23 lädt die App neuere APKs unabhängig vom Verbindungsaufbau und Heizbetrieb herunter. Die Installation trennt die Verbindung. Bei laufendem Geräteupdate, USB-Einrichtung, Heizbetrieb, direkter Aufnahme, ausstehendem Befehl oder Verbindungsaufbau zeigt die App an, worauf sie wartet. Nach dem Ende des Vorgangs unter **Firmware & Updates → Geprüfte APK installieren** fortfahren.
@@ -8,6 +8,10 @@ Die [offizielle APK](https://github.com/runtime429/Webasto-AirTop-2000-STC-Mesh/
 - Falls eine alte Version nur „Neue App verfügbar“ anzeigt, die oben verlinkte APK einmal direkt öffnen und über die vorhandene App installieren, sobald die Heizung und laufende Vorgänge beendet sind. Eine Deinstallation ist nicht erforderlich.
 - Die App prüft die von GitHub gemeldete SHA-256-Prüfsumme, Paketkennung, Versionsname, höheren Versionscode und die Übereinstimmung der Signatur. Android kann die Freigabe für diese Installationsquelle und eine Bestätigung verlangen. Nach der Installation die App neu öffnen.
 - Unter **Firmware & Updates → Android-App → Update suchen** bleibt die manuelle Abfrage verfügbar. Offline funktioniert die Steuerung unabhängig von GitHub.
+
+## Diagnose ab Android 0.28
+
+Bei direkter Bluetooth-Verbindung die Betriebsstunden, den Fehlerspeicher oder **Beides lesen** auswählen. Die App wartet auf eine laufende Messung und zeigt die jeweilige Wartezeit an. Mit T114 R17 genügt bei ruhender Heizung ein gemeinsames Aufwecken. [Ablauf, Wartezeiten und Kompatibilität](../R17.md)
 
 ## T114 und DFU-Fehler 4102
 
@@ -57,7 +61,7 @@ Bislang wurden die ersten Anfragen direkt nacheinander gesendet. Jetzt wartet di
 
 ## T114 mit dem Smartphone verbinden
 
-Im Menü **Fahrzeug und Verbindung** gibt es zwei getrennte Bereiche. Android 0.27 funktioniert auch mit der bisherigen Firmware R15.
+Im Menü **Fahrzeug und Verbindung** gibt es zwei getrennte Bereiche. Android 0.28 funktioniert auch mit der bisherigen Firmware R15.
 
 | Bereich | Auswahl | Wirkung |
 | --- | --- | --- |
@@ -89,8 +93,8 @@ Der Download aktualisiert ausschließlich die App. Für den regulären Betrieb i
 
 Neue fertige App- und Firmwareversionen werden nach den Softwaretests als offizielle, öffentliche GitHub-Releases veröffentlicht. Dazu gehören der zugehörige Quellstand und Tag, die APK bei App-Updates, das signierte Paket und beide UF2-Dateien bei Firmwareupdates sowie SHA256SUMS.txt. Noch ausstehende Praxistests im Release deutlich nennen. Vor dem Hochladen auf private Schlüssel und persönliche Gerätekennungen prüfen. Anschließend die öffentlichen Downloads, Prüfsummen und die Updateerkennung der App prüfen.
 
-Eine stabile APK unter dem Namen `AirTop-Mesh-0.27.apk` oder beispielsweise `AirTop-Mesh-0.27.1.apk` als Release-Datei hochladen. Der numerische Versionsname muss zum Dateinamen passen. Versionscode erhöhen, die Paketkennung `de.vito.fernwaerme` beibehalten und mit demselben privaten App-Schlüssel signieren. Ein lokaler Neubau mit neu erzeugtem Testschlüssel ist eine andere Signatur. Private Schlüssel gehören weder ins Repository noch in Release-Dateien.
+Eine stabile APK unter dem Namen `AirTop-Mesh-0.28.apk` oder beispielsweise `AirTop-Mesh-0.28.1.apk` als Release-Datei hochladen. Der numerische Versionsname muss zum Dateinamen passen. Versionscode erhöhen, die Paketkennung `de.vito.fernwaerme` beibehalten und mit demselben privaten App-Schlüssel signieren. Ein lokaler Neubau mit neu erzeugtem Testschlüssel ist eine andere Signatur. Private Schlüssel gehören weder ins Repository noch in Release-Dateien.
 
 Der Standardschalter für ein zusätzliches lokales Firmwarepaket ist deaktiviert. Für einen privaten Prüfstandsbau kann `Android/build.ps1` mit `-IncludeFirmware` aufgerufen werden. Niemals eine APK mit ungetesteter Fahrzeugfirmware veröffentlichen.
 
-Für ein gemeinsames Release den Tag beispielsweise `r16-android-v0.27` nennen und das mit Revision 16 signierte Paket als `w447.ota` anhängen. Die App prüft die größte Firmware-Revision der letzten 30 stabilen Einträge getrennt von der APK-Version. Tags für reine Firmwareupdates können beispielsweise `r13` heißen.
+Für ein gemeinsames Release den Tag beispielsweise `r17-android-v0.28` nennen und das mit Revision 17 signierte Paket als `w447.ota` anhängen. Die App prüft die größte Firmware-Revision der letzten 30 stabilen Einträge getrennt von der APK-Version. Tags für reine Firmwareupdates können beispielsweise `r13` heißen.

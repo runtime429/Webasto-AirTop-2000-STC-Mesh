@@ -50,8 +50,7 @@ final class Diagnostics {
     private static int u16(byte[] b,int at){return ((b[at]&255)<<8)|(b[at+1]&255);}
     static String describe(int cmd,Wire.Result r){
         byte[] b=r.diagnostic;
-        if(b==null)return "Keine gültige Diagnoseantwort. "+Monitoring.readFailure(r.readError)+
-            (r.readError==0x81||r.readError==0x82?" · Nach 20 Sekunden erneut versuchen.":"");
+        if(b==null)return "Keine gültige Diagnoseantwort. "+Monitoring.readFailure(r.readError);
         if(!valid(cmd,b))return "Unbekanntes Antwortformat";
         if(cmd==Wire.HOURS)return String.format(Locale.GERMANY,
             "Betriebszeit   %d h %02d min\nArbeitszeit   %d h %02d min\nStarts   %d",

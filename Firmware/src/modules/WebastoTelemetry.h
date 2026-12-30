@@ -13,6 +13,19 @@ inline unsigned powerTail(const Frame &f,const Reading *value,const OneShot *sam
 
 // One short-lived request, never a cached sensor value. Only a read may wait.
 // The controller remains the sole arbiter for bus silence, STOP and keepalive.
+inline bool diagnostic17(const Frame &f){
+    return f.version==4 && (f.command==Hours||f.command==Errors) &&
+        readTag(f) && !memcmp(f.token+3,"D17",3) && f.token[6]<=1;
+}
+inline bool bothReads(const Frame &f){
+    return diagnostic17(f)&&f.command==Hours&&f.token[6]==1;
+}
+// Compact combined reply: header, 8 bytes of hours, count + up to 29 fault pairs.
+inline unsigned diagnosticTail(const Frame &f,const OneShot &q,const uint8_t *hours,uint8_t *out){
+    if(!bothReads(f)||f.phase!=Result||q.kind!=Errors||!q.length||
+       q.length>sizeof q.data||q.length!=1u+2u*q.data[0])return 0;
+    memcpy(out,hours,8);memcpy(out+8,q.data,q.length);return 8+q.length;
+}
 struct SampleQueue {
     Frame pending{};
     uint32_t queuedAt=0;
@@ -21,10 +34,10 @@ struct SampleQueue {
     void clear(){pending=Frame{};}
     bool offer(const Frame &f,uint32_t now,bool active,uint32_t wait){
         const bool diagnostic=f.version==4&&(f.command==Hours||f.command==Errors);
-        if(full()||(f.command!=Sample&&!diagnostic)||!directRead(f)||!wait||wait>(active?20000u:11000u))return false;
+        if(full()||(f.command!=Sample&&!diagnostic)||!directRead(f)||!wait||wait>((active||diagnostic17(f))?20000u:11000u))return false;
         pending=f;queuedAt=now;running=active;return true;
     }
-    bool expired(uint32_t now) const {return uint32_t(now-queuedAt)>=(running?25000u:12000u);}
+    bool expired(uint32_t now) const {return uint32_t(now-queuedAt)>=((running||diagnostic17(pending))?25000u:12000u);}
     static uint32_t delay(uint32_t now,uint32_t last){
         uint32_t elapsed=now-last;
         return elapsed>=20000u?0:20000u-elapsed;

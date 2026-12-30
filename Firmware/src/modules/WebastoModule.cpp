@@ -34,11 +34,14 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             unsigned n=28;
             if(reading&&f.phase==Result){
                 memcpy(bytes+28,reading,4);n=32;
-                if(diagnostic && diagnostic->length && diagnostic->kind==f.command){
+                if(diagnostic && diagnostic==&controller.idle.sample && controller.idle.secondRead && diagnostic->length){
+                    unsigned tail=diagnosticTail(f,*diagnostic,controller.idle.hours,bytes+28);
+                    if(tail)n=28+tail;
+                }else if(diagnostic && diagnostic->length && diagnostic->kind==f.command){
                     n+=diagnostic->length;
                     memcpy(bytes+32,diagnostic->data,diagnostic->length);
                 }else if(f.command==Info||(readTag(f)&&f.token[2]==1)){
-                    snprintf((char*)bytes+32,24,"R16-%s",optstr(APP_VERSION));n=56;
+                    snprintf((char*)bytes+32,24,"R17-%s",optstr(APP_VERSION));n=56;
                 }
             }
             n+=powerTail(f,reading,diagnostic,bytes+n);
@@ -63,7 +66,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             if(f.command==Info || (readTag(f) && f.token[2]==1)){
                 auto tail=p->decoded.payload.bytes+sizeof(Report);
                 memset(tail,0,24);
-                snprintf((char*)tail,24,"R16-%s",optstr(APP_VERSION));
+                snprintf((char*)tail,24,"R17-%s",optstr(APP_VERSION));
                 p->decoded.payload.size+=24;
             }
         }
@@ -413,6 +416,20 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
         if (controller.active()) { f.temperature=controller.target; f.duration=controller.runtime; }
         transmit(f,&value,diag);
     }
+    // A matched, non-final BLE progress reply. No additional W-Bus or LoRa packets.
+    void waitStatus(Frame f,uint8_t stage,uint32_t ms){
+        if(!diagnostic17(f)||!directConnected())return;
+        f.phase=Result;f.version=2;f.outcome=Pending;
+        uint8_t bytes[32]={};memcpy(bytes,&f,28);
+        bytes[28]=17;bytes[29]=stage;bytes[30]=uint8_t((ms+999)/1000);
+        directReply(bytes,sizeof bytes);
+    }
+    bool startIdle(const Frame &f,uint32_t now){
+        if(!controller.readIdle(now,f.command,bothReads(f)))return false;
+        idleRequest=f;
+        waitStatus(f,2,busSilenceMs-uint32_t(now-controller.idle.began));
+        return true;
+    }
     bool measureNow(const Frame &f,uint32_t now){
         if(queried&&SampleQueue::delay(now,lastQuery))return false;
         if(!controller.measure(query,now,f.command))return false;
@@ -428,22 +445,23 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
             deferred.clear();report(f,missing(stop?ReadError::Interrupted:ReadError::Busy));return;
         }
         if(query.waiting||controller.idle.busy())return;
-        if(deferred.running?measureNow(f,now):controller.readIdle(now,f.command)){
-            if(!deferred.running)idleRequest=f;
-            deferred.clear();
-        }
+        if(deferred.running?measureNow(f,now):startIdle(f,now))deferred.clear();
     }
     void readRequest(const Frame &f,uint32_t now) {
         bool diagnostic=f.command==Hours||f.command==Errors;
         if((f.command==Sample||diagnostic)&&!gate.valid()&&digitalRead(stopPin)!=LOW&&!query.waiting&&!deferred.full()){
-            if(controller.readIdle(now,f.command)){idleRequest=f;return;}
+            if(startIdle(f,now))return;
             if(measureNow(f,now))return;
             if(controller.state==Sleep&&controller.idle.coolingDown()&&!controller.idle.busy()&&
-               deferred.offer(f,now,false,SampleQueue::delay(now,controller.idle.ended)))return;
+               deferred.offer(f,now,false,SampleQueue::delay(now,controller.idle.ended))){
+                waitStatus(f,1,SampleQueue::delay(now,controller.idle.ended));return;
+            }
             // Keep has priority. Retry in poll only while this heating run is active.
+            uint32_t delayMs=queried?SampleQueue::delay(now,lastQuery):0;
             if((controller.state==Keep||controller.state==Running)&&!controller.replyDue&&
-               controller.remaining(now)>3&&deferred.offer(f,now,true,
-                   queried&&SampleQueue::delay(now,lastQuery)?SampleQueue::delay(now,lastQuery):1))return;
+               controller.remaining(now)>3&&deferred.offer(f,now,true,delayMs?delayMs:1)){
+                waitStatus(f,3,delayMs);return;
+            }
         }
         if(f.command==Sample||diagnostic){
             ReadError error=ReadError::Busy;
@@ -594,6 +612,8 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                 }
             }
         }
+        if(controller.idle.busy()&&diagnostic17(idleRequest)&&!directConnected())
+            controller.idle.fail(millis(),ReadError::Interrupted);
         controller.tick(millis(),held);
         updatePoll(millis(),held);
         if(controller.idle.done){
@@ -603,6 +623,7 @@ class WebastoModule : public SinglePortModule, private concurrency::OSThread {
                 archive.add(7,millis(),controller.idle.deviation,4);
             }
             if(idleRequest.transaction)report(idleRequest,controller.idle.value,&controller.idle.sample);
+            memset(controller.idle.hours,0,sizeof controller.idle.hours);
             controller.idle.sample=OneShot{};
             idleRequest=Frame{};
             controller.idle.value=Reading{};

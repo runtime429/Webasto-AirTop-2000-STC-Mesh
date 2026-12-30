@@ -96,6 +96,12 @@ final class Wire {
                 if(cmd==SAMPLE||diagnostic())deadline=now+40000;
             }
         }
+        private boolean extendedDiagnostic,combined;
+        void diagnostic17(boolean both,long now){
+            if(!diagnostic()||phase!=1||(both&&command!=HOURS))throw new IllegalArgumentException();
+            extendedDiagnostic=true;combined=both;deadline=now+55000;
+            token[3]='D';token[4]='1';token[5]='7';token[6]=(byte)(both?1:0);
+        }
         boolean diagnostic(){return command==HOURS||command==ERRORS;}
         boolean read(){return diagnostic()||command==SAMPLE||command==STATUS||command==INFO;}
         boolean recorder(){return command==RECORD_ON||command==RECORD_OFF;}
@@ -123,7 +129,7 @@ final class Wire {
         }
         Result receive(byte[] p,long now){
             // Exact length is checked below for each phase and command.
-            if(p==null||now>=deadline||p.length<28||p.length>91)return null;
+            if(p==null||now>=deadline||p.length<28||p.length>95)return null;
             ByteBuffer b=ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
             if(b.get()!=87||b.get()!=2)return null;
             int incoming=b.get()&255;
@@ -139,9 +145,19 @@ final class Wire {
                 token=tok;phase=2;sendAfter=now+2000;return null;
             }
             if(diagnostic()){
-                if(!direct||!Arrays.equals(tok,token)||p.length<32||code<3||code==4||(code!=6&&remaining!=0))return null;
+                if(!direct||!Arrays.equals(tok,token)||p.length<32||(code!=6&&remaining!=0))return null;
                 Result diag=new Result(code,t,m,reason,remaining);
-                if(p.length==32){
+                if(extendedDiagnostic&&code==0&&p.length==32&&p[28]==17&&p[31]==0){
+                    diag.waitStage=p[29]&255;diag.waitSeconds=p[30]&255;
+                    if(diag.waitStage<1||diag.waitStage>3||diag.waitSeconds>(diag.waitStage==2?17:20))return null;
+                    return diag; // Informational only. Keep waiting on the original deadline.
+                }
+                if(code<3||code==4)return null;
+                if(combined&&code==5&&p.length>=37&&(p.length&1)==1){
+                    diag.diagnostic=Arrays.copyOfRange(p,28,36);
+                    diag.extraFaults=Arrays.copyOfRange(p,36,p.length);
+                    if(!Diagnostics.valid(HOURS,diag.diagnostic)||!Diagnostics.valid(ERRORS,diag.extraFaults))return null;
+                }else if(p.length==32){
                     diag.readError=p[29]&255;
                     if(diag.readError<0x81||diag.readError>0x8e)return null;
                 }else{
@@ -188,7 +204,8 @@ final class Wire {
     static class Result {
         final int code,target,duration,reason,left;
         int temp,mv,watts=-1,flame=-1,readError,recorderState=-1;
-        String firmware,pin,address;byte[] proof,diagnostic;
+        int waitStage,waitSeconds;
+        String firmware,pin,address;byte[] proof,diagnostic,extraFaults;
         Result(int c,int t,int d,int r,int l){code=c;target=t;duration=d;reason=r;left=l;}
         boolean active(){return code==6||code==1;}
     }

@@ -81,7 +81,7 @@ enum class ReadError : uint8_t {
 };
 inline Reading missing(ReadError error) { return {255,static_cast<uint8_t>(error),0}; }
 
-// The read-only path can only send wake-up and one whitelisted read request.
+// The read-only path allows one wake and a fixed read, optionally Hours then Errors.
 template<class IO> struct IdleProbe {
     enum Stage : uint8_t { Off, Silence, Echo, Init, Probe, Ack, Settle, Sensor };
     Stage stage=Off;
@@ -89,6 +89,8 @@ template<class IO> struct IdleProbe {
     IO &io;
     OneShot sample{};
     uint8_t kind=Sample;
+    bool pairedRead=false,secondRead=false;
+    uint8_t hours[8]{};
     Reading value{};
     Parser parser{};
     bool done=false, limited=false, verifiedWake=false;
@@ -97,9 +99,11 @@ template<class IO> struct IdleProbe {
     explicit IdleProbe(IO &port):io(port){}
     bool busy() const { return stage!=Off; }
     bool coolingDown() const { return limited && !due(ended,20000); }
-    bool begin(uint32_t now,bool powered=false,uint32_t observed=0,uint8_t type=Sample){
+    bool begin(uint32_t now,bool powered=false,uint32_t observed=0,uint8_t type=Sample,bool both=false){
         if(busy()||done||coolingDown())return false;
         if(type!=Sample&&type!=Hours&&type!=Errors)return false;
+        if(both&&type!=Hours)return false;
+        pairedRead=both;secondRead=false;
         shortAllowed=false;shortSeen=false;verifiedWake=false;deviation[0]=0;
         kind=type;value=Reading{};sample=OneShot{};parser.count=0;
         began=now-(powered&&observed<=busSilenceMs?observed:0);last=now;
@@ -124,6 +128,7 @@ template<class IO> struct IdleProbe {
         }
     }
     bool expired() const {
+        if(secondRead)return due(began,27000) || (stage==Sensor && due(sample.sent,850));
         return due(began,25000) || (stage==Sensor ? due(sample.sent,850) : due(began,24000));
     }
     void feed(uint8_t b,uint32_t now){
@@ -144,15 +149,22 @@ template<class IO> struct IdleProbe {
             bool end=sample.echo && i>=2 && i==unsigned(parser.bytes[1])+1;
             parser.push(b,[&](const uint8_t *p,unsigned n){
                 if(sample.parse(p,n,value)){
+                    if(pairedRead&&kind==Hours){
+                        memcpy(hours,sample.data,sizeof hours);
+                        sample=OneShot{};kind=Errors;secondRead=true;
+                        // The same W-Bus session remains open. Any traffic during
+                        // the 500 ms settle period aborts the second request.
+                        stage=Settle;return;
+                    }
                     // A read never starts the heater. An active/unknown flame cannot
                     // qualify a SAMPLE for the one-shot R14 shortcut.
                     // A diagnostic reply after a short wake does not attest flame state.
-                    verifiedWake=kind==Sample?value.flame==0:!shortSeen;
+                    verifiedWake=kind==Sample?value.flame==0:!shortSeen&&!pairedRead;
                     finish(now,!verifiedWake);
                 }
                 else if(n!=5)fail(now,ReadError::BadSensor);
             });
-            if(busy()&&end)fail(now,ReadError::BadSensor);
+            if(stage==Sensor&&end)fail(now,ReadError::BadSensor);
             return;
         }
         // The W447 can repeat INIT before MultiControl sends PROBE. The original deadline stays fixed.
@@ -237,11 +249,11 @@ template<class IO> struct Controller {
         if(watch.listening)io.power(false);
         watch.clear();
     }
-    bool readIdle(uint32_t now,uint8_t type=Sample){
+    bool readIdle(uint32_t now,uint8_t type=Sample,bool both=false){
         if(state!=Sleep||replyDue)return false;
         if(watch.listening && watch.expired(now))cancelWatch();
         if(watch.listening&&!io.lineClear()){forgetWake();watch.quietSince=now;return false;}
-        if(!idle.begin(now,watch.listening,watch.credit(now),type))return false;
+        if(!idle.begin(now,watch.listening,watch.credit(now),type,both))return false;
         watch.resume=watch.listening;watch.listening=false;
         return true;
     }

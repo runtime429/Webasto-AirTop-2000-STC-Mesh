@@ -32,6 +32,7 @@ cases+=['short, verified sample, heat and keep','short measurement only','missin
         'wrong query index','sensor checksum','wired stop after probe','read-only short without sensor']
 cases+=['short wake hours','short wake errors','short wake diagnostic collision','short wake diagnostic timeout',
         'power opt-in and captured 2000 W','read queue limits and timer rollover','keep priority over sample','sanitized BLE archive']
+cases+=['combined reads single wake and cooldown','combined stop on traffic','combined local stop','combined second timeout','combined bad first reply','combined direct framing and wait']
 fail=0
 with elf.open('rb') as exe:
     e=ELFFile(exe)

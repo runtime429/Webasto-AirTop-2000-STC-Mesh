@@ -31,7 +31,7 @@ final class BleLink extends BluetoothGattCallback implements Link {
     private void changed(BluetoothGattCharacteristic c,byte[] v){
         if(ticket==null){more.set(true);return;}
         if(c==rx&&(WBusCapture.matches(v)||WBusArchive.matches(v))){busPackets.offer(v.clone());return;}
-        if(c==rx&&v!=null&&v.length>=28&&v.length<=91)replies.offer(v.clone());
+        if(c==rx&&v!=null&&v.length>=28&&v.length<=95)replies.offer(v.clone());
     }
     byte[] directRead()throws IOException {
         if(dead||ticket==null)throw new IOException();

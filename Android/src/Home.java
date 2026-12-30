@@ -20,11 +20,12 @@ public final class Home extends Activity {
     private Button connection,start,stop,pair,list,disconnect,hours,faults,radioRoute,bleRoute,btOn,btOff,repair;
     private Switch debugSwitch;
     private TextView grantStatus,routeStatus;
-    private TextView debugStatus;
+    private TextView debugStatus,diagnosticStatus;
+    private Button bothDiagnostics;
     private Button recordings;
     private String saveLog;
-    void showDiagnostic(int cmd,String text){
-        if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle(cmd==Wire.HOURS?"Betriebsstunden":"Fehlerspeicher")
+    void showDiagnostic(String text){
+        if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle("T114 · Diagnose")
             .setMessage(text).setPositiveButton("Schließen",null).show();
     }
     private void hint(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
@@ -362,6 +363,8 @@ public final class Home extends Activity {
         add(debugSwitch,8);
         debugStatus=title("",14,MUTED,5);
         recordings=action("W-Bus- und LoRa-Mitschnitte",0,false,10,v->BusFiles.list(this));
+        diagnosticStatus=title("",15,BLUE,14);
+        bothDiagnostics=action("Beides lesen",0,true,10,v->{Session s=Session.current;if(s!=null)s.diagnose(DiagnosticQueue.BOTH);});
         hours=action("Betriebsstunden lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.HOURS,24,40);});
         faults=action("Fehlerspeicher lesen",0,false,10,v->{Session s=Session.current;if(s!=null)s.request(Wire.ERRORS,24,40);});
         line(20);title("Einrichtung und Updates",19,INK,18);
@@ -613,6 +616,13 @@ public final class Home extends Activity {
             caption.setSpan(new android.text.style.ForegroundColorSpan(fresh?0xff6be0bc:ready?FIRE:MUTED),0,1,33);
             brand.setText(caption);
         }
+        if(diagnosticStatus!=null){
+            diagnosticStatus.setVisibility(direct?View.VISIBLE:View.GONE);
+            if(direct){
+                String diag=s.diagnoses.label(now,s.sampling);
+                diagnosticStatus.setText(diag.isEmpty()?"Diagnose · Betriebsstunden und Fehlerspeicher":diag);
+            }
+        }
         if(ready&&!direct&&routeStatus!=null)
             routeStatus.setText("XIAO per "+(s.wireless?"Bluetooth":"USB")+" · "+text);
         int percent=fresh&&!direct?s.loRaPercent:-1;
@@ -660,7 +670,12 @@ public final class Home extends Activity {
         enable(btOff,supportedBT&&can);
         enable(repair,switchable);
         if(direct&&!s.pinHint.isEmpty())routeStatus.setText("W447-T114 · PIN  "+s.pinHint);
-        for(Button b:new Button[]{hours,faults}){b.setVisibility(direct?View.VISIBLE:View.GONE);b.setEnabled(can);}
+        boolean diagnosticReady=direct&&linked&&!returning&&(!s.busy||s.diagnoses.busy())&&
+            !UpdateFlow.running()&&!UpdateFlow.verifying();
+        for(Button b:new Button[]{hours,faults,bothDiagnostics})b.setVisibility(direct?View.VISIBLE:View.GONE);
+        enable(hours,diagnosticReady&&s.diagnoses.canAdd(DiagnosticQueue.TIME));
+        enable(faults,diagnosticReady&&s.diagnoses.canAdd(DiagnosticQueue.FAULTS));
+        enable(bothDiagnostics,diagnosticReady&&s.diagnoses.canAdd(DiagnosticQueue.BOTH));
         boolean available=!direct&&s!=null&&!s.wireless&&s.ready&&info!=null;
         pair.setVisibility(available?View.VISIBLE:View.GONE);list.setVisibility(available?View.VISIBLE:View.GONE);
         if(s==null){

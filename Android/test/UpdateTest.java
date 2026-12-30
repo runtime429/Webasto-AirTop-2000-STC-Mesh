@@ -88,12 +88,12 @@ final class UpdateTest {
         System.out.println("OK radio challenge, malformed messages, late result, replay, model filter");
         if(args.length==0)return;
         byte[] f=Files.readAllBytes(Paths.get(args[0])),k=Files.readAllBytes(Paths.get(args[1]));
-        UpdateBundle u=new UpdateBundle(f,k,16);
-        check(u.revision==16);
+        UpdateBundle u=new UpdateBundle(f,k,17);
+        check(u.revision==17);
         for(int p:new int[]{0,9,16,30,f.length/2,f.length-1}){
-            byte[] tampered=f.clone();tampered[p]^=1;bad(tampered,k,16);
+            byte[] tampered=f.clone();tampered[p]^=1;bad(tampered,k,17);
         }
-        bad(f,k,17);bad(Arrays.copyOf(f,f.length-1),k,16);
+        bad(f,k,18);bad(Arrays.copyOf(f,f.length-1),k,17);
         check(Arrays.equals(u.image(true),Files.readAllBytes(Paths.get(args[2]))));
         check(Arrays.equals(u.image(false),Files.readAllBytes(Paths.get(args[3]))));
         System.out.println("OK signature, target selection, truncation, changed data, rollback protection");
